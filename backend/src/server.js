@@ -10,6 +10,7 @@ import env from './config/env.js';
 import { pingDatabase, closePool } from './config/db.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { success, error as sendError } from './utils/response.js';
+import authRoutes from './routes/authRoutes.js';
 
 const app = express();
 
@@ -45,8 +46,10 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
+// --------------- Routes ---------------
+app.use('/api/auth', authRoutes);
+
 // --------------- Route Placeholders ---------------
-// TODO: app.use('/api/auth',          authRoutes);
 // TODO: app.use('/api/reminders',     reminderRoutes);
 // TODO: app.use('/api/categories',    categoryRoutes);
 // TODO: app.use('/api/clients',       clientRoutes);
