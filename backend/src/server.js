@@ -15,6 +15,7 @@ import categoryRoutes from './routes/categoryRoutes.js';
 import clientRoutes from './routes/clientRoutes.js';
 import reminderRoutes from './routes/reminderRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
 import { startScheduler, stopScheduler } from './scheduler/cron.js';
 
 const app = express();
@@ -58,9 +59,7 @@ app.use('/api/clients', clientRoutes);
 
 app.use('/api/reminders', reminderRoutes);
 app.use('/api/notifications', notificationRoutes);
-
-// --------------- Route Placeholders ---------------
-// TODO: app.use('/api/admin',         adminRoutes);
+app.use('/api/admin', adminRoutes);
 
 // --------------- 404 & Error Handlers ---------------
 app.use(notFoundHandler);
