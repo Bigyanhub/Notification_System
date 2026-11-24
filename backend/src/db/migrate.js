@@ -29,6 +29,7 @@ const __dirname = path.dirname(__filename);
  */
 const MIGRATION_FILES = [
   'schema.sql',
+  'seeds/categories.sql',
 ];
 
 async function runMigrations() {

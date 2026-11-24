@@ -11,6 +11,8 @@ import { pingDatabase, closePool } from './config/db.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { success, error as sendError } from './utils/response.js';
 import authRoutes from './routes/authRoutes.js';
+import categoryRoutes from './routes/categoryRoutes.js';
+import clientRoutes from './routes/clientRoutes.js';
 
 const app = express();
 
@@ -48,11 +50,11 @@ app.get('/api/health', async (_req, res) => {
 
 // --------------- Routes ---------------
 app.use('/api/auth', authRoutes);
+app.use('/api/categories', categoryRoutes);
+app.use('/api/clients', clientRoutes);
 
 // --------------- Route Placeholders ---------------
 // TODO: app.use('/api/reminders',     reminderRoutes);
-// TODO: app.use('/api/categories',    categoryRoutes);
-// TODO: app.use('/api/clients',       clientRoutes);
 // TODO: app.use('/api/notifications', notificationRoutes);
 // TODO: app.use('/api/admin',         adminRoutes);
 
