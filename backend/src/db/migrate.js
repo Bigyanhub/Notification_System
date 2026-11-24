@@ -31,6 +31,7 @@ const MIGRATION_FILES = [
   'schema.sql',
   'seeds/categories.sql',
   'migrations/002_add_retry_to_logs.sql',
+  'migrations/003_create_password_resets.sql',
 ];
 
 async function runMigrations() {

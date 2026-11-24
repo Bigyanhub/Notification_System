@@ -66,7 +66,7 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 // --------------- Startup ---------------
-async function startServer() {
+export async function startServer() {
   // Verify DB connectivity before accepting requests
   const dbReady = await pingDatabase();
   if (!dbReady) {
@@ -105,8 +105,12 @@ async function startServer() {
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+
+  return server;
 }
 
-startServer();
+if (process.env.NODE_ENV !== 'test') {
+  startServer();
+}
 
 export default app;
