@@ -1,24 +1,45 @@
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
+import helmet from 'helmet';
+import morgan from 'morgan';
 
-dotenv.config();
+// env.js loads dotenv internally and validates all env vars on import.
+// It MUST be the first local import so .env is loaded before any other
+// module reads process.env.
+import env from './config/env.js';
+import { pingDatabase, closePool } from './config/db.js';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { success, error as sendError } from './utils/response.js';
 
 const app = express();
-const PORT = process.env.PORT || 5000;
 
-// --------------- Middleware ---------------
+// --------------- Security & Parsing Middleware ---------------
+app.use(helmet());
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: env.CORS_ORIGIN,
   credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// HTTP request logging (skip in test environment)
+if (env.NODE_ENV !== 'test') {
+  app.use(morgan('dev'));
+}
+
 // --------------- Health Check ---------------
-app.get('/api/health', (_req, res) => {
-  res.json({
+app.get('/api/health', async (_req, res) => {
+  const dbConnected = await pingDatabase();
+
+  if (!dbConnected) {
+    return sendError(res, 'Database unreachable', 503, 'DB_ERROR');
+  }
+
+  return success(res, {
     status: 'ok',
+    db: 'connected',
     timestamp: new Date().toISOString(),
     service: 'notification-system-api',
   });
@@ -27,21 +48,51 @@ app.get('/api/health', (_req, res) => {
 // --------------- Route Placeholders ---------------
 // TODO: app.use('/api/auth',          authRoutes);
 // TODO: app.use('/api/reminders',     reminderRoutes);
-// TODO: app.use('/api/services',      serviceRoutes);
+// TODO: app.use('/api/categories',    categoryRoutes);
+// TODO: app.use('/api/clients',       clientRoutes);
 // TODO: app.use('/api/notifications', notificationRoutes);
+// TODO: app.use('/api/admin',         adminRoutes);
 
-// --------------- Global Error Handler ---------------
-app.use((err, _req, res, _next) => {
-  console.error(err.stack);
-  res.status(err.status || 500).json({
-    error: {
-      message: err.message || 'Internal Server Error',
-    },
+// --------------- 404 & Error Handlers ---------------
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+// --------------- Startup ---------------
+async function startServer() {
+  // Verify DB connectivity before accepting requests
+  const dbReady = await pingDatabase();
+  if (!dbReady) {
+    console.error('\n❌ Cannot connect to MySQL. Check your DB_HOST, DB_USER, DB_PASSWORD, and DB_NAME in .env\n');
+    process.exit(1);
+  }
+  console.log('✅ MySQL connection pool verified');
+
+  const server = app.listen(env.PORT, () => {
+    console.log(`🚀 Server running on http://localhost:${env.PORT}`);
+    console.log(`📡 Health check: http://localhost:${env.PORT}/api/health`);
+    console.log(`🌍 Environment: ${env.NODE_ENV}`);
   });
-});
 
-// --------------- Start Server ---------------
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on http://localhost:${PORT}`);
-  console.log(`📡 Health check: http://localhost:${PORT}/api/health`);
-});
+  // --------------- Graceful Shutdown ---------------
+  const shutdown = async (signal) => {
+    console.log(`\n🛑 ${signal} received. Shutting down gracefully...`);
+    server.close(async () => {
+      await closePool();
+      console.log('✅ MySQL pool closed. Goodbye.');
+      process.exit(0);
+    });
+
+    // Force exit after 10s if graceful shutdown stalls
+    setTimeout(() => {
+      console.error('⚠️  Forced shutdown after timeout');
+      process.exit(1);
+    }, 10_000);
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+startServer();
+
+export default app;
