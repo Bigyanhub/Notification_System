@@ -27,6 +27,23 @@ const envSchema = z.object({
 
   // Authentication
   JWT_SECRET: z.string().min(8, 'JWT_SECRET must be at least 8 characters'),
+
+  // Web Push (VAPID) — Optional, defaults to console fallback
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().default('mailto:support@example.com'),
+
+  // Email (SMTP) — Optional, defaults to console fallback
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  EMAIL_FROM: z.string().default('noreply@example.com'),
+
+  // SMS Gateway — Optional, defaults to console fallback
+  SMS_GATEWAY_URL: z.string().optional(),
+  SMS_API_KEY: z.string().optional(),
+  SMS_FROM: z.string().optional(),
 });
 
 /** @type {z.infer<typeof envSchema>} */

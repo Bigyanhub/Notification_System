@@ -30,6 +30,7 @@ const __dirname = path.dirname(__filename);
 const MIGRATION_FILES = [
   'schema.sql',
   'seeds/categories.sql',
+  'migrations/002_add_retry_to_logs.sql',
 ];
 
 async function runMigrations() {
@@ -71,6 +72,16 @@ async function runMigrations() {
       try {
         await pool.execute(statement);
       } catch (err) {
+        // Ignore duplicate column (1060) or duplicate key (1061) for idempotent re-runs
+        if (
+          err.errno === 1060 ||
+          err.code === 'ER_DUP_FIELDNAME' ||
+          err.errno === 1061 ||
+          err.code === 'ER_DUP_KEYNAME'
+        ) {
+          continue;
+        }
+
         console.error(`\n❌ Migration failed in ${file}:`);
         console.error(`   Statement: ${statement.substring(0, 120)}...`);
         console.error(`   Error: ${err.message}\n`);

@@ -28,7 +28,16 @@ export function validate(schemas) {
       if (!result.success) {
         errors.push(...formatErrors(result.error, 'query'));
       } else {
-        req.query = result.data;
+        try {
+          req.query = result.data;
+        } catch {
+          Object.defineProperty(req, 'query', {
+            value: result.data,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        }
       }
     }
 
@@ -37,7 +46,16 @@ export function validate(schemas) {
       if (!result.success) {
         errors.push(...formatErrors(result.error, 'params'));
       } else {
-        req.params = result.data;
+        try {
+          req.params = result.data;
+        } catch {
+          Object.defineProperty(req, 'params', {
+            value: result.data,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        }
       }
     }
 

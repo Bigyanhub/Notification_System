@@ -13,6 +13,9 @@ import { success, error as sendError } from './utils/response.js';
 import authRoutes from './routes/authRoutes.js';
 import categoryRoutes from './routes/categoryRoutes.js';
 import clientRoutes from './routes/clientRoutes.js';
+import reminderRoutes from './routes/reminderRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import { startScheduler, stopScheduler } from './scheduler/cron.js';
 
 const app = express();
 
@@ -53,9 +56,10 @@ app.use('/api/auth', authRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/clients', clientRoutes);
 
+app.use('/api/reminders', reminderRoutes);
+app.use('/api/notifications', notificationRoutes);
+
 // --------------- Route Placeholders ---------------
-// TODO: app.use('/api/reminders',     reminderRoutes);
-// TODO: app.use('/api/notifications', notificationRoutes);
 // TODO: app.use('/api/admin',         adminRoutes);
 
 // --------------- 404 & Error Handlers ---------------
@@ -78,9 +82,15 @@ async function startServer() {
     console.log(`🌍 Environment: ${env.NODE_ENV}`);
   });
 
+  // Start background reminder scheduler
+  if (env.NODE_ENV !== 'test') {
+    startScheduler();
+  }
+
   // --------------- Graceful Shutdown ---------------
   const shutdown = async (signal) => {
     console.log(`\n🛑 ${signal} received. Shutting down gracefully...`);
+    await stopScheduler();
     server.close(async () => {
       await closePool();
       console.log('✅ MySQL pool closed. Goodbye.');
