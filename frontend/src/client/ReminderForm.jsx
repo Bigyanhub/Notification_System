@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Save, RotateCcw, Bell, AlertCircle, Loader2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Save, RotateCcw, Bell, AlertCircle, Loader2, Plus, X } from 'lucide-react';
 import api from '../api/client';
+import { useAuth } from '../context/AuthContext';
 
 export default function ReminderForm({ onCancel, onSuccess, initialData = null }) {
+  const { user } = useAuth();
   const isEditing = Boolean(initialData?.id);
 
   const [formData, setFormData] = useState({
@@ -24,9 +27,13 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
 
   const [categories, setCategories] = useState([]);
   const [clients, setClients] = useState([]);
-  const [loadingOptions, setLoadingOptions] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+
+  // Inline custom category creation state
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [creatingCat, setCreatingCat] = useState(false);
 
   useEffect(() => {
     async function loadSelectOptions() {
@@ -39,8 +46,6 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
         setClients(clientRes.data?.clients || []);
       } catch (err) {
         console.error('Error loading form options:', err);
-      } finally {
-        setLoadingOptions(false);
       }
     }
     loadSelectOptions();
@@ -52,6 +57,27 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
       ...prev,
       [name]: type === 'checkbox' ? checked : value,
     }));
+  };
+
+  const handleCreateCategory = async () => {
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    setError(null);
+    setCreatingCat(true);
+    try {
+      const res = await api.post('/categories', { name: trimmed });
+      const created = res.data?.category;
+      if (created) {
+        setCategories((prev) => [...prev, created]);
+        setFormData((prev) => ({ ...prev, categoryId: String(created.id) }));
+      }
+      setNewCategoryName('');
+      setAddingCategory(false);
+    } catch (err) {
+      setError(err.message || 'Failed to create category.');
+    } finally {
+      setCreatingCat(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -153,27 +179,72 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Category</label>
-            <select
-              name="categoryId"
-              value={formData.categoryId}
-              onChange={handleChange}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-            >
-              <option value="">-- No Category --</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.is_system ? '(Preset)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block font-medium text-slate-700">Category</label>
+              <button
+                type="button"
+                onClick={() => setAddingCategory(!addingCategory)}
+                className="text-xs text-indigo-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                {addingCategory ? (
+                  <>
+                    <X className="w-3 h-3" /> Cancel
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3 h-3" /> New Category
+                  </>
+                )}
+              </button>
+            </div>
+
+            {addingCategory ? (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="Custom category name..."
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                />
+                <button
+                  type="button"
+                  disabled={creatingCat || !newCategoryName.trim()}
+                  onClick={handleCreateCategory}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {creatingCat ? '...' : 'Add'}
+                </button>
+              </div>
+            ) : (
+              <select
+                name="categoryId"
+                value={formData.categoryId}
+                onChange={handleChange}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+              >
+                <option value="">-- No Category --</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.is_system ? '(Preset)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
         {/* Client Assignment */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Assign Client Contact (Optional)</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block font-medium text-slate-700">
+                Assign Client Contact (Optional)
+              </label>
+              <Link to="/clients" className="text-xs text-indigo-600 hover:underline">
+                Manage Clients →
+              </Link>
+            </div>
             <select
               name="clientId"
               value={formData.clientId}
@@ -306,7 +377,12 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
                 onChange={handleChange}
                 className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
               />
-              <span>Email Notification</span>
+              <span>
+                Email Notification
+                {user && !user.is_email_channel_enabled && (
+                  <span className="ml-1 text-[11px] text-amber-600">(Admin approval needed)</span>
+                )}
+              </span>
             </label>
 
             <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -317,7 +393,12 @@ export default function ReminderForm({ onCancel, onSuccess, initialData = null }
                 onChange={handleChange}
                 className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
               />
-              <span>SMS Alert</span>
+              <span>
+                SMS Alert
+                {user && !user.is_sms_channel_enabled && (
+                  <span className="ml-1 text-[11px] text-amber-600">(Admin approval needed)</span>
+                )}
+              </span>
             </label>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Plus,
   BellRing,
@@ -14,11 +15,14 @@ import {
   MessageSquare,
   AlertCircle,
   Loader2,
+  LogIn,
 } from 'lucide-react';
 import ReminderForm from './ReminderForm';
 import api from '../api/client';
+import { useAuth } from '../context/AuthContext';
 
 export default function MyReminders() {
+  const { isAuthenticated } = useAuth();
   const [reminders, setReminders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -28,6 +32,11 @@ export default function MyReminders() {
   const [actionError, setActionError] = useState(null);
 
   const fetchReminders = useCallback(async () => {
+    if (!isAuthenticated) {
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       setActionError(null);
@@ -45,7 +54,7 @@ export default function MyReminders() {
     } finally {
       setLoading(false);
     }
-  }, [filterStatus, searchQuery]);
+  }, [isAuthenticated, filterStatus, searchQuery]);
 
   useEffect(() => {
     fetchReminders();
@@ -90,6 +99,25 @@ export default function MyReminders() {
         return <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">{status}</span>;
     }
   };
+
+  if (!isAuthenticated) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-8 sm:p-12 text-center shadow-sm max-w-lg mx-auto">
+        <BellRing className="w-10 h-10 text-indigo-500 mx-auto mb-3" />
+        <h2 className="text-lg font-bold text-slate-800">Sign In Required</h2>
+        <p className="text-xs sm:text-sm text-slate-500 mt-1 mb-5">
+          Sign in to create, schedule, snooze, and manage your deadline reminders.
+        </p>
+        <Link
+          to="/account"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg transition"
+        >
+          <LogIn className="w-4 h-4" />
+          Go to Sign In
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5 sm:space-y-6">

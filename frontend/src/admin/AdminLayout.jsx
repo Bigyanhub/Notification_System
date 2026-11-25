@@ -1,12 +1,54 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
-import { ShieldCheck, Menu, X, ArrowLeft, LogOut } from 'lucide-react';
+import { ShieldCheck, ShieldAlert, Menu, X, ArrowLeft, LogOut, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function AdminLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { user, logout } = useAuth();
+  const { loading, isAuthenticated, isAdmin, logout } = useAuth();
   const navigate = useNavigate();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center">
+        <Loader2 className="w-7 h-7 animate-spin text-emerald-600" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated || !isAdmin) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-8 max-w-md w-full text-center shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h1 className="text-lg font-bold text-slate-900">Superadmin Access Required</h1>
+          <p className="text-xs sm:text-sm text-slate-500">
+            {isAuthenticated
+              ? 'Your account does not have superadmin privileges to access the Admin Console.'
+              : 'Please sign in with a superadmin account to access the Admin Console.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <Link
+              to="/dashboard"
+              className="px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
+            >
+              Back to Dashboard
+            </Link>
+            {!isAuthenticated && (
+              <Link
+                to="/account"
+                className="px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition"
+              >
+                Sign In
+              </Link>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const navLinks = [
     { to: '/admin', label: 'Admin Dashboard', end: true },

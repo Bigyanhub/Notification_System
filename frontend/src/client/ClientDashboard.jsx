@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Bell, Repeat, Send, CheckCircle2, AlertTriangle, ArrowRight, Loader2 } from 'lucide-react';
+import { useNavigate, Link } from 'react-router-dom';
+import { Bell, Repeat, Send, AlertTriangle, ArrowRight, Loader2, LogIn } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
-export default function ClientDashboard({ onNavigate }) {
+export default function ClientDashboard() {
   const navigate = useNavigate();
   const { user, isAuthenticated } = useAuth();
 
@@ -90,6 +90,24 @@ export default function ClientDashboard({ onNavigate }) {
 
   return (
     <div className="space-y-5 sm:space-y-6">
+      {!isAuthenticated && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-indigo-900">Sign in to view your live reminders</h3>
+            <p className="text-xs text-indigo-700 mt-0.5">
+              Create an account or sign in to schedule deadline alerts across Push, Email, and SMS.
+            </p>
+          </div>
+          <Link
+            to="/account"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg transition shrink-0"
+          >
+            <LogIn className="w-4 h-4" />
+            Sign In / Register
+          </Link>
+        </div>
+      )}
+
       <div className="bg-white p-4 sm:p-6 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg sm:text-xl font-bold text-slate-800">

@@ -68,21 +68,39 @@ export default function SystemLogs() {
           />
         </div>
 
-        <div className="flex flex-wrap gap-1.5 shrink-0">
-          {['All', 'Push', 'Email', 'SMS'].map((item) => (
-            <button
-              key={item}
-              type="button"
-              onClick={() => setChannel(item)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer ${
-                channel === item
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {item}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap gap-1.5">
+            {['All', 'Push', 'Email', 'SMS'].map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setChannel(item)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer ${
+                  channel === item
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5 border-l border-slate-200 pl-3">
+            {['All', 'Sent', 'Failed'].map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setStatus(item)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition cursor-pointer ${
+                  status === item
+                    ? 'bg-slate-800 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet, Link, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, BellRing, History, UserCog, Menu, X, Shield, LogOut, LogIn } from 'lucide-react';
+import { LayoutDashboard, BellRing, Users, History, UserCog, Menu, X, Shield, LogOut, LogIn } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function ClientLayout() {
@@ -11,6 +11,7 @@ export default function ClientLayout() {
   const menu = [
     { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/reminders', label: 'My Reminders', icon: BellRing },
+    { to: '/clients', label: 'Clients', icon: Users },
     { to: '/history', label: 'Notification History', icon: History },
     { to: '/account', label: 'Account Profile', icon: UserCog },
   ];

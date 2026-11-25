@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Search, History, Smartphone, Mail, MessageSquare, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Search, History, Smartphone, Mail, MessageSquare, CheckCircle, AlertTriangle, Loader2, LogIn } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -59,6 +60,25 @@ export default function ClientHistory() {
         return null;
     }
   };
+
+  if (!isAuthenticated) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-8 sm:p-12 text-center shadow-sm max-w-lg mx-auto">
+        <History className="w-10 h-10 text-indigo-500 mx-auto mb-3" />
+        <h2 className="text-lg font-bold text-slate-800">Sign In Required</h2>
+        <p className="text-xs sm:text-sm text-slate-500 mt-1 mb-5">
+          Sign in to inspect your reminder notification audit history.
+        </p>
+        <Link
+          to="/account"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg transition"
+        >
+          <LogIn className="w-4 h-4" />
+          Go to Sign In
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">

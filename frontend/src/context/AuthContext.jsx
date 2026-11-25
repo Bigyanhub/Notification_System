@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../api/client';
 
 const AuthContext = createContext(null);
@@ -14,6 +14,13 @@ export function AuthProvider({ children }) {
   });
   const [token, setToken] = useState(() => localStorage.getItem('token'));
   const [loading, setLoading] = useState(true);
+
+  const logout = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+  }, []);
 
   // Validate session on mount if token exists
   useEffect(() => {
@@ -43,7 +50,7 @@ export function AuthProvider({ children }) {
     const handleUnauthorized = () => logout();
     window.addEventListener('auth:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
-  }, [token]);
+  }, [token, logout]);
 
   const login = async (email, password) => {
     const res = await api.post('/auth/login', { email, password });
@@ -73,13 +80,6 @@ export function AuthProvider({ children }) {
     return newUser;
   };
 
-  const logout = () => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-  };
-
   const refreshProfile = async () => {
     if (!token) return;
     try {
@@ -91,6 +91,20 @@ export function AuthProvider({ children }) {
     } catch (err) {
       console.error('Failed to refresh profile:', err);
     }
+  };
+
+  const updateProfile = async ({ fullName, phone, timezone }) => {
+    const res = await api.put('/auth/me', {
+      fullName,
+      phone: phone || null,
+      timezone,
+    });
+    if (res.data?.user) {
+      setUser(res.data.user);
+      localStorage.setItem('user', JSON.stringify(res.data.user));
+      return res.data.user;
+    }
+    return null;
   };
 
   return (
@@ -105,6 +119,7 @@ export function AuthProvider({ children }) {
         register,
         logout,
         refreshProfile,
+        updateProfile,
       }}
     >
       {children}

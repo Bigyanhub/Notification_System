@@ -6,6 +6,7 @@ import { AuthProvider } from "./context/AuthContext";
 import ClientLayout from "./client/ClientLayout";
 import ClientDashboard from "./client/ClientDashboard";
 import MyReminders from "./client/MyReminders";
+import Clients from "./client/Clients";
 import ClientHistory from "./client/ClientHistory";
 import AccountRegistration from "./client/AccountRegistration";
 
@@ -29,6 +30,7 @@ export default function App() {
             <Route path="/dashboard" element={<ClientDashboard />} />
             <Route path="/reminders" element={<MyReminders />} />
             <Route path="/myservice" element={<Navigate to="/reminders" replace />} />
+            <Route path="/clients" element={<Clients />} />
             <Route path="/history" element={<ClientHistory />} />
             <Route path="/account" element={<AccountRegistration />} />
           </Route>
