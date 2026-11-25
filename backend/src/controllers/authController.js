@@ -1,24 +1,44 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { IANAZone } from 'luxon';
 import pool from '../config/db.js';
 import env from '../config/env.js';
 import { success } from '../utils/response.js';
 
 // --------------- Validation Schemas ---------------
 
+const timezoneSchema = z
+  .string()
+  .max(50)
+  .refine((tz) => IANAZone.isValidZone(tz), {
+    message: 'Invalid IANA timezone (e.g. Asia/Kathmandu, UTC, America/New_York)',
+  });
+
 export const registerSchema = z.object({
   fullName: z.string().min(2, 'Full name must be at least 2 characters').max(120),
   email: z.string().email('Invalid email address').max(255),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
-  phone: z.string().max(30).optional(),
-  timezone: z.string().max(50).default('Asia/Kathmandu'),
+  phone: z.string().max(30).optional().nullable(),
+  timezone: timezoneSchema.default('Asia/Kathmandu'),
 });
 
 export const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
   password: z.string().min(1, 'Password is required'),
 });
+
+export const updateProfileSchema = z
+  .object({
+    fullName: z.string().min(2, 'Full name must be at least 2 characters').max(120).optional(),
+    phone: z.string().max(30).optional().nullable(),
+    timezone: timezoneSchema.optional(),
+  })
+  .refine(
+    (data) =>
+      data.fullName !== undefined || data.phone !== undefined || data.timezone !== undefined,
+    { message: 'Provide at least one profile field to update.' },
+  );
 
 // --------------- Helpers ---------------
 
@@ -37,10 +57,10 @@ function signToken(user) {
 }
 
 /**
- * Sanitize a user row — strip password_hash and other internal fields.
+ * Sanitize a user row — strip password_hash and internal generated fields.
  */
 function sanitizeUser(row) {
-  const { password_hash, ...safe } = row;
+  const { password_hash, scope_account_id, ...safe } = row;
   return safe;
 }
 
@@ -53,9 +73,9 @@ export async function register(req, res, next) {
   try {
     const { fullName, email, password, phone, timezone } = req.body;
 
-    // Check if email already exists
+    // Check if a primary account with this email already exists
     const [existing] = await pool.execute(
-      'SELECT id FROM users WHERE email = ?',
+      'SELECT id FROM users WHERE email = ? AND account_id IS NULL',
       [email],
     );
 
@@ -72,7 +92,7 @@ export async function register(req, res, next) {
     // Hash password
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-    // Insert user
+    // Insert primary user
     const [result] = await pool.execute(
       `INSERT INTO users (full_name, email, password_hash, phone, timezone, role, status)
        VALUES (?, ?, ?, ?, ?, 'user', 'active')`,
@@ -104,12 +124,12 @@ export async function login(req, res, next) {
   try {
     const { email, password } = req.body;
 
-    // Fetch user WITH password_hash for comparison
+    // Fetch primary user WITH password_hash for comparison
     const [rows] = await pool.execute(
       `SELECT id, full_name, email, phone, password_hash, role, status, timezone,
               is_email_channel_enabled, is_sms_channel_enabled,
               created_at
-       FROM users WHERE email = ? AND status != 'contact'`,
+       FROM users WHERE email = ? AND account_id IS NULL AND status != 'contact'`,
       [email],
     );
 
@@ -180,6 +200,53 @@ export async function getMe(req, res, next) {
     }
 
     return success(res, { user: rows[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * PUT /api/auth/me
+ * Updates the authenticated user's profile fields (fullName, phone, timezone).
+ */
+export async function updateMe(req, res, next) {
+  try {
+    const { fullName, phone, timezone } = req.body;
+
+    const [rows] = await pool.execute(
+      `SELECT id, full_name, phone, timezone FROM users WHERE id = ?`,
+      [req.user.id],
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: {
+          message: 'User not found.',
+          code: 'NOT_FOUND',
+        },
+      });
+    }
+
+    const current = rows[0];
+    const nextFullName = fullName !== undefined ? fullName : current.full_name;
+    const nextPhone = phone !== undefined ? (phone || null) : current.phone;
+    const nextTimezone = timezone !== undefined ? timezone : current.timezone;
+
+    await pool.execute(
+      `UPDATE users SET full_name = ?, phone = ?, timezone = ? WHERE id = ?`,
+      [nextFullName, nextPhone, nextTimezone, req.user.id],
+    );
+
+    const [updatedRows] = await pool.execute(
+      `SELECT id, full_name, email, phone, role, status, timezone,
+              is_email_channel_enabled, is_sms_channel_enabled,
+              created_at, updated_at
+       FROM users WHERE id = ?`,
+      [req.user.id],
+    );
+
+    return success(res, { user: updatedRows[0] });
   } catch (err) {
     next(err);
   }

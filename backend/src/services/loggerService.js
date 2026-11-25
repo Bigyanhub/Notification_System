@@ -25,7 +25,7 @@ export function calculateNextRetry(attemptCount, baseDelayMinutes = BASE_RETRY_D
   const delayMinutes = baseDelayMinutes * Math.pow(2, attemptCount - 1);
   const base = fromDate
     ? (DateTime.isDateTime(fromDate) ? fromDate : DateTime.fromISO(fromDate))
-    : DateTime.now();
+    : DateTime.utc();
 
   return base.plus({ minutes: delayMinutes }).toFormat('yyyy-MM-dd HH:mm:ss');
 }

@@ -32,6 +32,7 @@ const MIGRATION_FILES = [
   'seeds/categories.sql',
   'migrations/002_add_retry_to_logs.sql',
   'migrations/003_create_password_resets.sql',
+  'migrations/004_multi_tenant_email_scope.sql',
 ];
 
 async function runMigrations() {
@@ -73,12 +74,14 @@ async function runMigrations() {
       try {
         await pool.execute(statement);
       } catch (err) {
-        // Ignore duplicate column (1060) or duplicate key (1061) for idempotent re-runs
+        // Ignore duplicate column (1060), duplicate key (1061), or cant drop missing index (1091) for idempotent re-runs
         if (
           err.errno === 1060 ||
           err.code === 'ER_DUP_FIELDNAME' ||
           err.errno === 1061 ||
-          err.code === 'ER_DUP_KEYNAME'
+          err.code === 'ER_DUP_KEYNAME' ||
+          err.errno === 1091 ||
+          err.code === 'ER_CANT_DROP_FIELD_OR_KEY'
         ) {
           continue;
         }

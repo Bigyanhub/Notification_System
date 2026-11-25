@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import pool from '../config/db.js';
+import env from '../config/env.js';
+import { pushChannel, emailChannel, smsChannel } from '../channels/index.js';
 import { success } from '../utils/response.js';
 
 // --------------- Validation Schemas ---------------
@@ -36,6 +38,12 @@ export const adminLogsQuerySchema = z.object({
   channel: z.enum(['push', 'email', 'sms']).optional(),
   status: z.enum(['pending', 'sent', 'failed']).optional(),
   search: z.string().optional(),
+});
+
+export const adminTestChannelSchema = z.object({
+  channel: z.enum(['push', 'email', 'sms']),
+  recipient: z.string().optional(),
+  message: z.string().max(500).optional(),
 });
 
 // --------------- Helpers ---------------
@@ -359,6 +367,123 @@ export async function getPlatformMetrics(req, res, next) {
     };
 
     return success(res, { metrics });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * GET /api/admin/channels/status
+ * Reports system-level configuration & live readiness of Push, Email (SMTP), and SMS channels.
+ */
+export async function getChannelsStatus(_req, res, next) {
+  try {
+    const emailVerify = await emailChannel.verifyConnection();
+
+    return success(res, {
+      channels: {
+        push: {
+          configured: pushChannel.isLive,
+          mode: pushChannel.isLive ? 'live' : 'console_fallback',
+          subject: env.VAPID_SUBJECT || null,
+          publicKeyPreview: env.VAPID_PUBLIC_KEY
+            ? `${env.VAPID_PUBLIC_KEY.slice(0, 12)}...${env.VAPID_PUBLIC_KEY.slice(-6)}`
+            : null,
+        },
+        email: {
+          configured: emailChannel.isLive,
+          mode: emailVerify.mode,
+          verified: emailVerify.ok,
+          message: emailVerify.message,
+          host: env.SMTP_HOST || null,
+          port: env.SMTP_PORT,
+          from: env.EMAIL_FROM || null,
+        },
+        sms: {
+          configured: smsChannel.isLive,
+          mode: smsChannel.isLive ? 'live' : 'console_fallback',
+          gatewayUrl: env.SMS_GATEWAY_URL || null,
+          senderId: env.SMS_FROM || 'REMIND',
+        },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * POST /api/admin/channels/test
+ * Dispatches a live diagnostic test notification across a selected channel.
+ */
+export async function sendTestChannelNotification(req, res, next) {
+  try {
+    const { channel, recipient, message } = req.body;
+    const bodyText =
+      message?.trim() ||
+      `Diagnostic test alert triggered by Superadmin at ${new Date().toISOString()}.`;
+
+    // Look up current admin's email/phone if target recipient is omitted
+    const [adminRows] = await pool.execute(
+      `SELECT id, email, phone FROM users WHERE id = ?`,
+      [req.user.id],
+    );
+    const adminUser = adminRows[0];
+
+    let target = recipient?.trim();
+    if (!target) {
+      if (channel === 'push') target = String(req.user.id);
+      if (channel === 'email') target = adminUser?.email;
+      if (channel === 'sms') target = adminUser?.phone;
+    }
+
+    if (!target) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          message: `No target ${channel === 'email' ? 'email address' : 'phone number'} provided or configured on your profile.`,
+          code: 'MISSING_RECIPIENT',
+        },
+      });
+    }
+
+    let result;
+    if (channel === 'push') {
+      result = await pushChannel.send({
+        recipient: target,
+        subject: 'System Push Diagnostics Test',
+        body: bodyText,
+        metadata: { diagnostic: true },
+      });
+    } else if (channel === 'email') {
+      result = await emailChannel.send({
+        recipient: target,
+        subject: 'System Email Diagnostics Test',
+        body: bodyText,
+        metadata: { diagnostic: true },
+      });
+    } else if (channel === 'sms') {
+      result = await smsChannel.send({
+        recipient: target,
+        subject: 'SMS Test',
+        body: bodyText,
+        metadata: { diagnostic: true },
+      });
+    }
+
+    return success(res, {
+      channel,
+      recipient: target,
+      delivered: Boolean(result?.success),
+      mode:
+        (channel === 'push' && !pushChannel.isLive) ||
+        (channel === 'email' && !emailChannel.isLive) ||
+        (channel === 'sms' && !smsChannel.isLive)
+          ? 'console_fallback'
+          : 'live',
+      messageId: result?.messageId || null,
+      error: result?.error || null,
+    });
   } catch (err) {
     next(err);
   }

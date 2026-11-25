@@ -20,7 +20,7 @@ export function startScheduler(options = {}) {
     return cronTask;
   }
 
-    cronTask = cron.schedule(
+  cronTask = cron.schedule(
     pattern,
     async () => {
       try {
@@ -31,7 +31,7 @@ export function startScheduler(options = {}) {
       }
     },
     {
-      timezone: 'Asia/Kathmandu',
+      timezone: 'UTC',
     },
   );
 

@@ -22,8 +22,8 @@ export function isRetryInProgress() {
  * - next_retry_at <= NOW()
  */
 export async function queryPendingRetries() {
-  const [rows] = await pool.execute(`
-    SELECT
+  const [rows] = await pool.execute(
+    `SELECT
       nl.id AS log_id,
       nl.reminder_id,
       nl.recipient_user_id,
@@ -38,12 +38,13 @@ export async function queryPendingRetries() {
     JOIN reminders r ON nl.reminder_id = r.id
     JOIN users u ON nl.recipient_user_id = u.id
     WHERE nl.status = 'failed'
-      AND nl.attempt_count < ${MAX_RETRY_ATTEMPTS}
+      AND nl.attempt_count < ?
       AND nl.next_retry_at IS NOT NULL
-      AND nl.next_retry_at <= NOW()
+      AND nl.next_retry_at <= UTC_TIMESTAMP()
     ORDER BY nl.next_retry_at ASC
-    LIMIT 50
-  `);
+    LIMIT 50`,
+    [MAX_RETRY_ATTEMPTS],
+  );
 
   return rows;
 }

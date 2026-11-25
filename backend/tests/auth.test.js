@@ -138,6 +138,37 @@ describe('Authentication & RBAC Integration Tests', () => {
     });
   });
 
+  describe('PUT /api/auth/me', () => {
+    it('should update user profile name, phone, and valid IANA timezone', async () => {
+      const res = await request(app)
+        .put('/api/auth/me')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          fullName: 'Updated Auth User',
+          phone: '+9779811111111',
+          timezone: 'America/New_York',
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.user.full_name).toBe('Updated Auth User');
+      expect(res.body.data.user.phone).toBe('+9779811111111');
+      expect(res.body.data.user.timezone).toBe('America/New_York');
+    });
+
+    it('should reject invalid IANA timezone', async () => {
+      const res = await request(app)
+        .put('/api/auth/me')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          timezone: 'Invalid/Zone_Name',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+  });
+
   describe('Password Reset Flow', () => {
     let resetToken = null;
 

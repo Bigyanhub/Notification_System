@@ -348,7 +348,10 @@ export async function getReminderById(req, res, next) {
 
     // Fetch recent notification logs
     const [logs] = await pool.execute(
-      `SELECT id, reminder_id, recipient_user_id, channel, status, error_message, sent_at
+      `SELECT id, reminder_id, recipient_user_id, channel, status, error_message,
+              attempt_count,
+              DATE_FORMAT(next_retry_at, '%Y-%m-%d %H:%i:%s') AS next_retry_at,
+              DATE_FORMAT(sent_at, '%Y-%m-%d %H:%i:%s') AS sent_at
        FROM notification_logs
        WHERE reminder_id = ?
        ORDER BY sent_at DESC
@@ -373,9 +376,16 @@ export async function updateReminder(req, res, next) {
   try {
     const reminderId = req.params.id;
 
-    // Check existing reminder ownership
+    // Check existing reminder ownership with formatted date/time strings
     const [existingRows] = await pool.execute(
-      `SELECT * FROM reminders WHERE id = ? AND user_id = ?`,
+      `SELECT id, user_id, client_id, category_id, title, description,
+              DATE_FORMAT(deadline_date, '%Y-%m-%d') AS deadline_date,
+              TIME_FORMAT(preferred_time, '%H:%i:%s') AS preferred_time,
+              recurrence, lead_days, re_remind_interval,
+              channel_push, channel_email, channel_sms,
+              notify_account_holder_copy, auto_delete_on_complete,
+              status, DATE_FORMAT(next_reminder_date, '%Y-%m-%d') AS next_reminder_date
+       FROM reminders WHERE id = ? AND user_id = ?`,
       [reminderId, req.user.id],
     );
 
@@ -468,7 +478,7 @@ export async function updateReminder(req, res, next) {
     const newClientId = clientId !== undefined ? clientId : current.client_id;
     const newCategoryId = categoryId !== undefined ? categoryId : current.category_id;
 
-    // Recalculate status and next_reminder_date if scheduling fields change
+    // Recalculate status and next_reminder_date only if not paused/completed
     const scheduleChanged =
       deadlineDate !== undefined ||
       leadDays !== undefined ||
@@ -478,7 +488,10 @@ export async function updateReminder(req, res, next) {
     let newStatus = current.status;
     let newNextReminderDate = current.next_reminder_date;
 
-    if (scheduleChanged || current.status === 'scheduled' || current.status === 'active') {
+    const isActiveLifecycle =
+      current.status !== 'disabled' && current.status !== 'completed';
+
+    if (isActiveLifecycle && (scheduleChanged || current.status === 'scheduled' || current.status === 'active')) {
       const calculated = calculateInitialState({
         deadlineDate: newDeadlineDate,
         preferredTime: newPreferredTime,
@@ -586,7 +599,14 @@ export async function updateReminderStatus(req, res, next) {
     const { action, days } = req.body;
 
     const [rows] = await pool.execute(
-      `SELECT * FROM reminders WHERE id = ? AND user_id = ?`,
+      `SELECT id, user_id, client_id, category_id, title, description,
+              DATE_FORMAT(deadline_date, '%Y-%m-%d') AS deadline_date,
+              TIME_FORMAT(preferred_time, '%H:%i:%s') AS preferred_time,
+              recurrence, lead_days, re_remind_interval,
+              channel_push, channel_email, channel_sms,
+              notify_account_holder_copy, auto_delete_on_complete,
+              status, DATE_FORMAT(next_reminder_date, '%Y-%m-%d') AS next_reminder_date
+       FROM reminders WHERE id = ? AND user_id = ?`,
       [reminderId, req.user.id],
     );
 

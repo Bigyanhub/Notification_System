@@ -1,5 +1,13 @@
 import { Router } from 'express';
-import { register, login, getMe, registerSchema, loginSchema } from '../controllers/authController.js';
+import {
+  register,
+  login,
+  getMe,
+  updateMe,
+  registerSchema,
+  loginSchema,
+  updateProfileSchema,
+} from '../controllers/authController.js';
 import {
   forgotPassword,
   resetPassword,
@@ -20,7 +28,8 @@ router.post('/login',    authLimiter, validate({ body: loginSchema }),    login)
 router.post('/forgot-password', authLimiter, validate({ body: forgotPasswordSchema }), forgotPassword);
 router.post('/reset-password',  authLimiter, validate({ body: resetPasswordSchema }),  resetPassword);
 
-// Protected route — requires valid JWT
+// Protected profile routes — requires valid JWT
 router.get('/me', authenticate, getMe);
+router.put('/me', authenticate, validate({ body: updateProfileSchema }), updateMe);
 
 export default router;

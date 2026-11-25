@@ -53,17 +53,17 @@ export async function createClient(req, res, next) {
   try {
     const { fullName, email, phone, timezone } = req.body;
 
-    // Check if email already exists in users table (since email has UNIQUE constraint)
+    // Check if email already exists among this owner's contacts
     const [existing] = await pool.execute(
-      `SELECT id FROM users WHERE email = ?`,
-      [email],
+      `SELECT id FROM users WHERE email = ? AND account_id = ?`,
+      [email, req.user.id],
     );
 
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
         error: {
-          message: 'A user or client with this email already exists.',
+          message: 'You already have a client contact registered with this email.',
           code: 'EMAIL_EXISTS',
         },
       });
@@ -149,18 +149,18 @@ export async function updateClient(req, res, next) {
 
     const current = existing[0];
 
-    // If changing email, check uniqueness
+    // If changing email, check uniqueness within this owner's client contacts
     if (email && email !== current.email) {
       const [emailCheck] = await pool.execute(
-        `SELECT id FROM users WHERE email = ? AND id != ?`,
-        [email, clientId],
+        `SELECT id FROM users WHERE email = ? AND account_id = ? AND id != ?`,
+        [email, req.user.id, clientId],
       );
 
       if (emailCheck.length > 0) {
         return res.status(409).json({
           success: false,
           error: {
-            message: 'A user or client with this email already exists.',
+            message: 'You already have another client contact with this email.',
             code: 'EMAIL_EXISTS',
           },
         });

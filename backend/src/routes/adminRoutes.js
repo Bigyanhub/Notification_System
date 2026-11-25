@@ -4,10 +4,13 @@ import {
   updateAccountChannels,
   getSystemLogs,
   getPlatformMetrics,
+  getChannelsStatus,
+  sendTestChannelNotification,
   adminAccountsQuerySchema,
   adminAccountIdParamSchema,
   adminUpdateChannelsSchema,
   adminLogsQuerySchema,
+  adminTestChannelSchema,
 } from '../controllers/adminController.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -26,5 +29,7 @@ router.patch(
 );
 router.get('/logs', validate({ query: adminLogsQuerySchema }), getSystemLogs);
 router.get('/metrics', getPlatformMetrics);
+router.get('/channels/status', getChannelsStatus);
+router.post('/channels/test', validate({ body: adminTestChannelSchema }), sendTestChannelNotification);
 
 export default router;

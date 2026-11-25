@@ -134,6 +134,31 @@ describe('Reminders CRUD, Calculation Engine & Multi-Tenant Isolation Tests', ()
       expect(res.body.data.reminder.next_reminder_date).toBe(expectedSnoozeDate);
     });
 
+    it('should keep disabled reminder disabled when updated via PUT', async () => {
+      await request(app)
+        .patch(`/api/reminders/${reminderAId}/status`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ action: 'disable' });
+
+      const editRes = await request(app)
+        .put(`/api/reminders/${reminderAId}`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ title: 'Edited While Disabled' });
+
+      expect(editRes.status).toBe(200);
+      expect(editRes.body.data.reminder.title).toBe('Edited While Disabled');
+      expect(editRes.body.data.reminder.status).toBe('disabled');
+      expect(editRes.body.data.reminder.next_reminder_date).toBeNull();
+
+      // Re-enable for subsequent tests
+      const enableRes = await request(app)
+        .patch(`/api/reminders/${reminderAId}/status`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ action: 'enable' });
+      expect(enableRes.status).toBe(200);
+      expect(['scheduled', 'active']).toContain(enableRes.body.data.reminder.status);
+    });
+
     it('should advance recurrence cycle when yearly reminder is marked complete', async () => {
       // Get current deadline
       const getRes = await request(app)
