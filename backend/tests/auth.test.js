@@ -139,7 +139,20 @@ describe('Authentication & RBAC Integration Tests', () => {
   });
 
   describe('PUT /api/auth/me', () => {
-    it('should update user profile name, phone, and valid IANA timezone', async () => {
+    it('should update user profile name, phone, and valid IANA timezone and recompute reminder triggers', async () => {
+      // Create an active reminder before changing timezone
+      const remRes = await request(app)
+        .post('/api/reminders')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          title: 'TZ Recompute Check',
+          deadlineDate: '2026-12-20',
+          preferredTime: '09:00:00',
+          leadDays: 5,
+        });
+      const triggerBefore = remRes.body.data.reminder.next_trigger_at;
+      const reminderId = remRes.body.data.reminder.id;
+
       const res = await request(app)
         .put('/api/auth/me')
         .set('Authorization', `Bearer ${userToken}`)
@@ -154,6 +167,13 @@ describe('Authentication & RBAC Integration Tests', () => {
       expect(res.body.data.user.full_name).toBe('Updated Auth User');
       expect(res.body.data.user.phone).toBe('+9779811111111');
       expect(res.body.data.user.timezone).toBe('America/New_York');
+
+      // Verify next_trigger_at shifted from +05:45 (03:15 UTC) to -05:00 (14:00 UTC)
+      const getRem = await request(app)
+        .get(`/api/reminders/${reminderId}`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(getRem.body.data.reminder.next_trigger_at).not.toBe(triggerBefore);
+      expect(getRem.body.data.reminder.next_trigger_at.endsWith('14:00:00')).toBe(true);
     });
 
     it('should reject invalid IANA timezone', async () => {

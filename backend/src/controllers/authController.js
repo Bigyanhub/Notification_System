@@ -5,6 +5,7 @@ import { IANAZone } from 'luxon';
 import pool from '../config/db.js';
 import env from '../config/env.js';
 import { success } from '../utils/response.js';
+import { computeTriggerAtUtc } from '../utils/dateEngine.js';
 
 // --------------- Validation Schemas ---------------
 
@@ -237,6 +238,28 @@ export async function updateMe(req, res, next) {
       `UPDATE users SET full_name = ?, phone = ?, timezone = ? WHERE id = ?`,
       [nextFullName, nextPhone, nextTimezone, req.user.id],
     );
+
+    // If user's timezone changed, recompute UTC next_trigger_at for active reminders
+    if (timezone !== undefined && timezone !== current.timezone) {
+      const [activeReminders] = await pool.execute(
+        `SELECT id,
+                DATE_FORMAT(next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
+                TIME_FORMAT(preferred_time, '%H:%i:%s') AS preferred_time
+         FROM reminders
+         WHERE user_id = ?
+           AND next_reminder_date IS NOT NULL
+           AND status IN ('scheduled', 'active', 'due_today', 'overdue')`,
+        [req.user.id],
+      );
+
+      for (const rem of activeReminders) {
+        const triggerAt = computeTriggerAtUtc(rem.next_reminder_date, rem.preferred_time, nextTimezone);
+        await pool.execute(
+          `UPDATE reminders SET next_trigger_at = ? WHERE id = ?`,
+          [triggerAt, rem.id],
+        );
+      }
+    }
 
     const [updatedRows] = await pool.execute(
       `SELECT id, full_name, email, phone, role, status, timezone,

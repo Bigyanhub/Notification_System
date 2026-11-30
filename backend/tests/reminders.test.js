@@ -71,6 +71,7 @@ describe('Reminders CRUD, Calculation Engine & Multi-Tenant Isolation Tests', ()
       expect(reminder.lead_days).toBe(7);
       expect(reminder.status).toBe('scheduled');
       expect(reminder.next_reminder_date).toBe(expectedFirstReminder);
+      expect(reminder.next_trigger_at).toBeDefined();
 
       reminderAId = reminder.id;
     });

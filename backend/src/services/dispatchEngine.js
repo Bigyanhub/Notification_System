@@ -1,16 +1,38 @@
 import { DateTime } from 'luxon';
 import pool from '../config/db.js';
 import { pushChannel, emailChannel, smsChannel } from '../channels/index.js';
-import { advanceRecurrence, INTERVAL_DAYS } from '../utils/dateEngine.js';
+import {
+  advanceRecurrence,
+  computeTriggerAtUtc,
+  INTERVAL_DAYS,
+} from '../utils/dateEngine.js';
 import { calculateNextRetry, logAttempt } from './loggerService.js';
 
 let isRunning = false;
+const DISPATCH_BATCH_SIZE = 50;
+const DISPATCH_CONCURRENCY = 10;
 
 /**
  * Returns whether the dispatch engine is currently processing a run.
  */
 export function isDispatchRunning() {
   return isRunning;
+}
+
+/**
+ * Resolves the UTC cutoff timestamp ('YYYY-MM-DD HH:mm:ss') used in indexed SQL scans.
+ */
+function resolveUtcCutoff(overrideNow = null) {
+  if (!overrideNow) {
+    return DateTime.utc().toFormat('yyyy-MM-dd HH:mm:ss');
+  }
+  const str = String(overrideNow).trim();
+  const parsed = DateTime.fromISO(str, { zone: 'utc' });
+  if (!parsed.isValid) {
+    return DateTime.utc().toFormat('yyyy-MM-dd HH:mm:ss');
+  }
+  const effective = str.length === 10 ? parsed.endOf('day') : parsed;
+  return effective.toUTC().toFormat('yyyy-MM-dd HH:mm:ss');
 }
 
 /**
@@ -27,9 +49,15 @@ function resolveUserNow(timezone = 'Asia/Kathmandu', overrideNow = null) {
 }
 
 /**
- * Determines whether a candidate reminder row is due right now in its owner's timezone.
+ * Pure helper evaluating whether a reminder row is due right now in its owner's timezone.
+ * If next_trigger_at is present, compares UTC timestamps directly; otherwise compares local date/time.
  */
 export function isReminderDueForOwner(reminder, overrideNow = null) {
+  if (reminder.next_trigger_at) {
+    const cutoff = resolveUtcCutoff(overrideNow);
+    return reminder.next_trigger_at <= cutoff;
+  }
+
   if (!reminder.next_reminder_date) return false;
 
   const timezone = reminder.owner_timezone || 'Asia/Kathmandu';
@@ -43,7 +71,6 @@ export function isReminderDueForOwner(reminder, overrideNow = null) {
   }
 
   if (reminder.next_reminder_date === localDate) {
-    // If test explicitly supplied a date-only override ('YYYY-MM-DD'), skip time-of-day check
     const isDateOnlyOverride =
       overrideNow !== null && String(overrideNow).trim().length === 10;
     return isDateOnlyOverride || localTime >= preferredTime;
@@ -52,80 +79,65 @@ export function isReminderDueForOwner(reminder, overrideNow = null) {
   return false;
 }
 
+const DUE_SELECT_SQL = `
+  SELECT
+    r.id,
+    r.user_id,
+    r.client_id,
+    r.category_id,
+    r.title,
+    r.description,
+    DATE_FORMAT(r.deadline_date, '%Y-%m-%d') AS deadline_date,
+    TIME_FORMAT(r.preferred_time, '%H:%i:%s') AS preferred_time,
+    r.recurrence,
+    r.lead_days,
+    r.re_remind_interval,
+    r.channel_push,
+    r.channel_email,
+    r.channel_sms,
+    r.notify_account_holder_copy,
+    r.auto_delete_on_complete,
+    r.status,
+    DATE_FORMAT(r.last_reminded_at, '%Y-%m-%d %H:%i:%s') AS last_reminded_at,
+    DATE_FORMAT(r.next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
+    DATE_FORMAT(r.next_trigger_at, '%Y-%m-%d %H:%i:%s') AS next_trigger_at,
+    r.grace_reminders_sent,
+    u.full_name AS owner_name,
+    u.email AS owner_email,
+    u.phone AS owner_phone,
+    u.is_email_channel_enabled AS owner_email_enabled,
+    u.is_sms_channel_enabled AS owner_sms_enabled,
+    u.timezone AS owner_timezone,
+    cl.full_name AS client_name,
+    cl.email AS client_email,
+    cl.phone AS client_phone,
+    c.name AS category_name
+  FROM reminders r
+  JOIN users u ON r.user_id = u.id
+  LEFT JOIN users cl ON r.client_id = cl.id
+  LEFT JOIN categories c ON r.category_id = c.id
+  WHERE r.status IN ('scheduled', 'active', 'due_today', 'overdue')
+    AND u.status != 'suspended'
+    AND r.next_trigger_at IS NOT NULL
+    AND r.next_trigger_at <= ?
+  ORDER BY r.next_trigger_at ASC
+`;
+
 /**
- * High-performance indexed due query + user-timezone evaluation.
- * Uses SQL index range scan (covering all timezones up to UTC+14),
- * then evaluates each candidate's exact preferred_time in its owner's IANA timezone via Luxon.
+ * Pure B-tree indexed UTC range query for due reminders.
+ * MySQL returns 0 rows on idle ticks without scanning full-day candidates in Node.js.
  *
  * @param {string|null} [overrideNow=null] - Optional ISO timestamp/date for deterministic tests
  */
 export async function queryDueReminders(overrideNow = null) {
-  const dateFilter = overrideNow
-    ? 'r.next_reminder_date IS NOT NULL'
-    : 'r.next_reminder_date IS NOT NULL AND r.next_reminder_date <= DATE_ADD(UTC_DATE(), INTERVAL 1 DAY)';
-
-  const query = `
-    SELECT
-      r.id,
-      r.user_id,
-      r.client_id,
-      r.category_id,
-      r.title,
-      r.description,
-      DATE_FORMAT(r.deadline_date, '%Y-%m-%d') AS deadline_date,
-      TIME_FORMAT(r.preferred_time, '%H:%i:%s') AS preferred_time,
-      r.recurrence,
-      r.lead_days,
-      r.re_remind_interval,
-      r.channel_push,
-      r.channel_email,
-      r.channel_sms,
-      r.notify_account_holder_copy,
-      r.auto_delete_on_complete,
-      r.status,
-      DATE_FORMAT(r.last_reminded_at, '%Y-%m-%d %H:%i:%s') AS last_reminded_at,
-      DATE_FORMAT(r.next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
-      r.grace_reminders_sent,
-      u.full_name AS owner_name,
-      u.email AS owner_email,
-      u.phone AS owner_phone,
-      u.is_email_channel_enabled AS owner_email_enabled,
-      u.is_sms_channel_enabled AS owner_sms_enabled,
-      u.timezone AS owner_timezone,
-      cl.full_name AS client_name,
-      cl.email AS client_email,
-      cl.phone AS client_phone,
-      c.name AS category_name
-    FROM reminders r
-    JOIN users u ON r.user_id = u.id
-    LEFT JOIN users cl ON r.client_id = cl.id
-    LEFT JOIN categories c ON r.category_id = c.id
-    WHERE r.status IN ('scheduled', 'active', 'due_today', 'overdue')
-      AND u.status != 'suspended'
-      AND ${dateFilter}
-    ORDER BY r.next_reminder_date ASC, r.preferred_time ASC
-  `;
-
-  const [candidates] = await pool.execute(query);
-  return candidates.filter((row) => isReminderDueForOwner(row, overrideNow));
+  const utcCutoff = resolveUtcCutoff(overrideNow);
+  const [rows] = await pool.execute(`${DUE_SELECT_SQL} LIMIT 100`, [utcCutoff]);
+  return rows;
 }
 
 /**
  * Calculates the next state (status, next_reminder_date, grace_reminders_sent, and optional nextDeadlineDate)
  * for a reminder after dispatch.
- *
- * Lifecycle rules:
- * - Before deadline (diffDays > 0): advances by re_remind_interval capped at deadline ('active' or 'due_today').
- * - On deadline day (diffDays === 0):
- *     - 'daily' recurrence rolls directly to next day.
- *     - Others enter 'overdue' grace period scheduled for tomorrow (grace_reminders_sent = 0).
- * - Overdue (diffDays < 0):
- *     - Recurring: sends up to 3-day grace alerts, then auto-rolls deadline to next cycle.
- *     - One-time ('none'): sends up to 2 grace alerts, then stops (nextReminderDate = null).
- *
- * @param {Object} reminder
- * @param {string|null} [overrideNow] - Optional ISO date/timestamp for deterministic testing
- * @returns {{ nextStatus: string, nextReminderDate: string|null, graceRemindersSent: number, nextDeadlineDate?: string }}
  */
 export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
   const timezone = reminder.owner_timezone || 'Asia/Kathmandu';
@@ -154,7 +166,7 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
     };
   }
 
-  // 2. Daily recurring reminder due today or past due rolls straight to next day
+  // 2. Daily recurring reminder rolls straight to next day
   if (recurrence === 'daily') {
     const rolled = advanceRecurrence({
       deadlineDate: today.toISODate(),
@@ -173,8 +185,7 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
     };
   }
 
-  // 3. Today is exact deadline day (diffDays === 0):
-  // Urgent "Due Today" alert just sent -> enter overdue grace window starting tomorrow.
+  // 3. On deadline day (diffDays === 0) -> enter overdue grace window tomorrow
   if (diffDays === 0) {
     return {
       nextStatus: 'overdue',
@@ -183,12 +194,11 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
     };
   }
 
-  // 4. Already overdue (diffDays < 0): grace reminder just fired
+  // 4. Already overdue (diffDays < 0)
   const sentCount = (reminder.grace_reminders_sent || 0) + 1;
   const overdueDays = Math.abs(diffDays);
 
   if (recurrence !== 'none') {
-    // Recurring reminders get a 3-day grace period, then auto-roll to next cycle
     if (overdueDays < 3 && sentCount < 3) {
       return {
         nextStatus: 'overdue',
@@ -197,7 +207,6 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
       };
     }
 
-    // Advance recurrence forward until the new deadline is after today
     let rolledDeadline = reminder.deadline_date;
     let rolled = null;
     for (let i = 0; i < 60; i++) {
@@ -227,7 +236,7 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
     }
   }
 
-  // One-time reminder ('none'): 2 grace alerts, then auto-stops
+  // One-time reminder ('none'): 2 grace alerts, then stops
   const hasMoreOneTimeGrace = sentCount < 2;
   return {
     nextStatus: 'overdue',
@@ -237,14 +246,29 @@ export function calculateNextStateAfterDispatch(reminder, overrideNow = null) {
 }
 
 /**
- * Dispatches notifications across all configured and permitted channels for a reminder.
- *
- * @param {Object} reminder
- * @param {string|null} [overrideNow=null]
- * @returns {Promise<Array<{ channel: string, recipient: string, success: boolean }>>}
+ * Inserts an immutable audit entry into notification_logs, scheduling retry if failed.
+ */
+async function logNotification(reminderId, recipientUserId, channel, success, errorMessage = null) {
+  try {
+    const nextRetryAt = success ? null : calculateNextRetry(1);
+    await logAttempt({
+      reminderId,
+      recipientUserId,
+      channel,
+      status: success ? 'sent' : 'failed',
+      errorMessage,
+      attemptCount: 1,
+      nextRetryAt,
+    });
+  } catch (err) {
+    console.error('⚠️ [DispatchEngine] Failed to write notification log:', err.message);
+  }
+}
+
+/**
+ * Dispatches all active & permitted channels for a single reminder concurrently.
  */
 async function dispatchChannels(reminder, overrideNow = null) {
-  const results = [];
   const timezone = reminder.owner_timezone || 'Asia/Kathmandu';
   const today = resolveUserNow(timezone, overrideNow).startOf('day');
   const deadline = DateTime.fromISO(reminder.deadline_date, { zone: timezone }).startOf('day');
@@ -270,98 +294,115 @@ async function dispatchChannels(reminder, overrideNow = null) {
     categoryName: reminder.category_name || null,
   };
 
+  const tasks = [];
   const hasClient = Boolean(reminder.client_id);
 
-  // 1. Recipient: Client (if assigned)
+  // 1. Client channels
   if (hasClient) {
     if (reminder.channel_email && reminder.owner_email_enabled && reminder.client_email) {
-      const res = await emailChannel.send({
-        recipient: reminder.client_email,
-        subject,
-        body,
-        metadata: { ...baseMetadata, recipientUserId: reminder.client_id },
-      });
-      await logNotification(reminder.id, reminder.client_id, 'email', res.success, res.error);
-      results.push({ channel: 'email', recipient: reminder.client_email, success: res.success });
+      tasks.push(
+        emailChannel
+          .send({
+            recipient: reminder.client_email,
+            subject,
+            body,
+            metadata: { ...baseMetadata, recipientUserId: reminder.client_id },
+          })
+          .then(async (res) => {
+            await logNotification(reminder.id, reminder.client_id, 'email', res.success, res.error);
+            return { channel: 'email', recipient: reminder.client_email, success: res.success };
+          }),
+      );
     }
 
     if (reminder.channel_sms && reminder.owner_sms_enabled && reminder.client_phone) {
-      const res = await smsChannel.send({
-        recipient: reminder.client_phone,
-        subject: 'SMS Alert',
-        body,
-        metadata: { ...baseMetadata, recipientUserId: reminder.client_id },
-      });
-      await logNotification(reminder.id, reminder.client_id, 'sms', res.success, res.error);
-      results.push({ channel: 'sms', recipient: reminder.client_phone, success: res.success });
+      tasks.push(
+        smsChannel
+          .send({
+            recipient: reminder.client_phone,
+            subject: 'SMS Alert',
+            body,
+            metadata: { ...baseMetadata, recipientUserId: reminder.client_id },
+          })
+          .then(async (res) => {
+            await logNotification(reminder.id, reminder.client_id, 'sms', res.success, res.error);
+            return { channel: 'sms', recipient: reminder.client_phone, success: res.success };
+          }),
+      );
     }
   }
 
-  // 2. Recipient: Account Holder / Owner
+  // 2. Owner channels
   const shouldNotifyOwner = !hasClient || reminder.notify_account_holder_copy;
-
   if (shouldNotifyOwner) {
     if (reminder.channel_push) {
-      const res = await pushChannel.send({
-        recipient: reminder.user_id,
-        subject,
-        body,
-        metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
-      });
-      await logNotification(reminder.id, reminder.user_id, 'push', res.success, res.error);
-      results.push({ channel: 'push', recipient: `user#${reminder.user_id}`, success: res.success });
+      tasks.push(
+        pushChannel
+          .send({
+            recipient: reminder.user_id,
+            subject,
+            body,
+            metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
+          })
+          .then(async (res) => {
+            await logNotification(reminder.id, reminder.user_id, 'push', res.success, res.error);
+            return { channel: 'push', recipient: `user#${reminder.user_id}`, success: res.success };
+          }),
+      );
     }
 
     if (reminder.channel_email && reminder.owner_email_enabled && reminder.owner_email) {
-      const res = await emailChannel.send({
-        recipient: reminder.owner_email,
-        subject: hasClient ? `[Copy] ${subject}` : subject,
-        body,
-        metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
-      });
-      await logNotification(reminder.id, reminder.user_id, 'email', res.success, res.error);
-      results.push({ channel: 'email', recipient: reminder.owner_email, success: res.success });
+      tasks.push(
+        emailChannel
+          .send({
+            recipient: reminder.owner_email,
+            subject: hasClient ? `[Copy] ${subject}` : subject,
+            body,
+            metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
+          })
+          .then(async (res) => {
+            await logNotification(reminder.id, reminder.user_id, 'email', res.success, res.error);
+            return { channel: 'email', recipient: reminder.owner_email, success: res.success };
+          }),
+      );
     }
 
     if (reminder.channel_sms && reminder.owner_sms_enabled && reminder.owner_phone) {
-      const res = await smsChannel.send({
-        recipient: reminder.owner_phone,
-        subject: 'SMS Alert',
-        body: hasClient ? `[Copy] ${body}` : body,
-        metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
-      });
-      await logNotification(reminder.id, reminder.user_id, 'sms', res.success, res.error);
-      results.push({ channel: 'sms', recipient: reminder.owner_phone, success: res.success });
+      tasks.push(
+        smsChannel
+          .send({
+            recipient: reminder.owner_phone,
+            subject: 'SMS Alert',
+            body: hasClient ? `[Copy] ${body}` : body,
+            metadata: { ...baseMetadata, recipientUserId: reminder.user_id },
+          })
+          .then(async (res) => {
+            await logNotification(reminder.id, reminder.user_id, 'sms', res.success, res.error);
+            return { channel: 'sms', recipient: reminder.owner_phone, success: res.success };
+          }),
+      );
     }
   }
 
-  return results;
+  const settled = await Promise.allSettled(tasks);
+  return settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
 }
 
 /**
- * Inserts an immutable audit entry into notification_logs, scheduling retry if failed.
+ * Runs an async handler across items in bounded concurrency chunks.
  */
-async function logNotification(reminderId, recipientUserId, channel, success, errorMessage = null) {
-  try {
-    const nextRetryAt = success ? null : calculateNextRetry(1);
-    await logAttempt({
-      reminderId,
-      recipientUserId,
-      channel,
-      status: success ? 'sent' : 'failed',
-      errorMessage,
-      attemptCount: 1,
-      nextRetryAt,
-    });
-  } catch (err) {
-    console.error('⚠️ [DispatchEngine] Failed to write notification log:', err.message);
+async function runInBatches(items, batchSize, handler) {
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    await Promise.allSettled(chunk.map((item) => handler(item)));
   }
 }
 
 /**
  * Main coordinator function.
- * Queries due reminders, dispatches them, and atomically advances their state.
- * Protected by an in-memory lock to guarantee zero overlapping executions.
+ * Step 1: Claims due reminders inside a fast DB transaction using FOR UPDATE OF r SKIP LOCKED,
+ *         advancing their state & UTC next_trigger_at immediately (multi-worker safe).
+ * Step 2: Releases DB locks and dispatches notifications across channels in parallel batches.
  *
  * @param {Object} [options]
  * @param {string} [options.overrideNow] - Optional ISO date/timestamp for deterministic tests
@@ -374,58 +415,81 @@ export async function processDueReminders(options = {}) {
   }
 
   isRunning = true;
-  let processedCount = 0;
+  const overrideNow = options.overrideNow || null;
+  const utcCutoff = resolveUtcCutoff(overrideNow);
 
   try {
-    const dueReminders = await queryDueReminders(options.overrideNow || null);
+    // 1. Atomic claim transaction
+    const conn = await pool.getConnection();
+    let claimedReminders = [];
 
-    if (dueReminders.length === 0) {
-      return { processed: 0, skipped: false };
-    }
+    try {
+      await conn.beginTransaction();
 
-    console.log(`\n⏰ [DispatchEngine] Found ${dueReminders.length} due reminder(s) to process.`);
-
-    for (const reminder of dueReminders) {
-      console.log(
-        `➡️  [DispatchEngine] Processing reminder #${reminder.id}: "${reminder.title}" (current status: ${reminder.status})`,
+      const [rows] = await conn.execute(
+        `${DUE_SELECT_SQL} LIMIT ? FOR UPDATE OF r SKIP LOCKED`,
+        [utcCutoff, String(DISPATCH_BATCH_SIZE)],
       );
 
-      const { nextStatus, nextReminderDate, nextDeadlineDate, graceRemindersSent } =
-        calculateNextStateAfterDispatch(reminder, options.overrideNow || null);
-
-      await dispatchChannels(reminder, options.overrideNow || null);
-
-      if (nextDeadlineDate) {
-        await pool.execute(
-          `UPDATE reminders
-           SET last_reminded_at = NOW(),
-               deadline_date = ?,
-               next_reminder_date = ?,
-               status = ?,
-               grace_reminders_sent = ?
-           WHERE id = ?`,
-          [nextDeadlineDate, nextReminderDate, nextStatus, graceRemindersSent, reminder.id],
-        );
-      } else {
-        await pool.execute(
-          `UPDATE reminders
-           SET last_reminded_at = NOW(),
-               next_reminder_date = ?,
-               status = ?,
-               grace_reminders_sent = ?
-           WHERE id = ?`,
-          [nextReminderDate, nextStatus, graceRemindersSent, reminder.id],
-        );
+      if (rows.length === 0) {
+        await conn.commit();
+        return { processed: 0, skipped: false };
       }
 
-      console.log(
-        `   ✅ Updated reminder #${reminder.id}: status -> "${nextStatus}", next_reminder_date -> "${nextReminderDate}"`,
-      );
+      for (const reminder of rows) {
+        const { nextStatus, nextReminderDate, nextDeadlineDate, graceRemindersSent } =
+          calculateNextStateAfterDispatch(reminder, overrideNow);
 
-      processedCount++;
+        const nextTriggerAt = computeTriggerAtUtc(
+          nextReminderDate,
+          reminder.preferred_time,
+          reminder.owner_timezone || 'Asia/Kathmandu',
+        );
+
+        if (nextDeadlineDate) {
+          await conn.execute(
+            `UPDATE reminders
+             SET last_reminded_at = NOW(),
+                 deadline_date = ?,
+                 next_reminder_date = ?,
+                 next_trigger_at = ?,
+                 status = ?,
+                 grace_reminders_sent = ?
+             WHERE id = ?`,
+            [nextDeadlineDate, nextReminderDate, nextTriggerAt, nextStatus, graceRemindersSent, reminder.id],
+          );
+        } else {
+          await conn.execute(
+            `UPDATE reminders
+             SET last_reminded_at = NOW(),
+                 next_reminder_date = ?,
+                 next_trigger_at = ?,
+                 status = ?,
+                 grace_reminders_sent = ?
+             WHERE id = ?`,
+            [nextReminderDate, nextTriggerAt, nextStatus, graceRemindersSent, reminder.id],
+          );
+        }
+      }
+
+      await conn.commit();
+      claimedReminders = rows;
+    } catch (txErr) {
+      await conn.rollback();
+      throw txErr;
+    } finally {
+      conn.release();
     }
 
-    return { processed: processedCount, skipped: false };
+    console.log(`\n⏰ [DispatchEngine] Claimed ${claimedReminders.length} due reminder(s) for dispatch.`);
+
+    // 2. Concurrent channel delivery outside the DB lock
+    await runInBatches(claimedReminders, DISPATCH_CONCURRENCY, async (reminder) => {
+      console.log(`➡️  [DispatchEngine] Dispatching reminder #${reminder.id}: "${reminder.title}"`);
+      await dispatchChannels(reminder, overrideNow);
+    });
+
+    return { processed: claimedReminders.length, skipped: false };
   } catch (err) {
     console.error('❌ [DispatchEngine] Error processing due reminders:', err);
     throw err;

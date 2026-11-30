@@ -11,14 +11,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
-
-// Load .env before importing config (which validates env vars)
-dotenv.config();
-
-// Dynamic import so env vars are ready before Zod validates
-const { default: pool, closePool } = await import('../config/db.js');
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import pool, { closePool } from '../config/db.js';
+import { computeTriggerAtUtc } from '../utils/dateEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,36 +22,35 @@ const __dirname = path.dirname(__filename);
  * Ordered list of migration files to execute.
  * Add new .sql files here in sequential order.
  */
-const MIGRATION_FILES = [
+export const MIGRATION_FILES = [
   'schema.sql',
   'seeds/categories.sql',
   'migrations/002_add_retry_to_logs.sql',
   'migrations/003_create_password_resets.sql',
   'migrations/004_multi_tenant_email_scope.sql',
+  'migrations/005_add_next_trigger_at.sql',
 ];
 
-async function runMigrations() {
-  console.log('🔄 Starting database migrations...\n');
+/**
+ * Executes all sequential SQL migrations and backfills any missing UTC trigger timestamps.
+ */
+export async function runMigrations({ silent = false } = {}) {
+  if (!silent) console.log('🔄 Starting database migrations...\n');
 
   for (const file of MIGRATION_FILES) {
     const filePath = path.join(__dirname, file);
 
     if (!fs.existsSync(filePath)) {
-      console.error(`❌ Migration file not found: ${filePath}`);
-      process.exit(1);
+      throw new Error(`Migration file not found: ${filePath}`);
     }
 
     const sql = fs.readFileSync(filePath, 'utf8');
 
-    // Strip full-line SQL comments and blank lines, then split on semicolons.
-    // This avoids breaking on semicolons inside comments.
     const cleaned = sql
       .split('\n')
       .map((line) => {
         const trimmed = line.trim();
-        // Remove full-line comments (-- ...)
         if (trimmed.startsWith('--')) return '';
-        // Remove inline comments at end of line (but keep content before --)
         const commentIdx = line.indexOf('--');
         if (commentIdx > 0) return line.substring(0, commentIdx);
         return line;
@@ -68,13 +62,12 @@ async function runMigrations() {
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
-    console.log(`📄 Running: ${file} (${statements.length} statements)`);
+    if (!silent) console.log(`📄 Running: ${file} (${statements.length} statements)`);
 
     for (const statement of statements) {
       try {
         await pool.execute(statement);
       } catch (err) {
-        // Ignore duplicate column (1060), duplicate key (1061), or cant drop missing index (1091) for idempotent re-runs
         if (
           err.errno === 1060 ||
           err.code === 'ER_DUP_FIELDNAME' ||
@@ -89,17 +82,55 @@ async function runMigrations() {
         console.error(`\n❌ Migration failed in ${file}:`);
         console.error(`   Statement: ${statement.substring(0, 120)}...`);
         console.error(`   Error: ${err.message}\n`);
-        await closePool();
-        process.exit(1);
+        throw err;
       }
     }
 
-    console.log(`   ✅ ${file} completed`);
+    if (!silent) console.log(`   ✅ ${file} completed`);
   }
 
-  console.log('\n✅ All migrations completed successfully.');
-  await closePool();
-  process.exit(0);
+  // Backfill next_trigger_at for existing reminders that predate migration 005
+  const [unbackfilled] = await pool.execute(`
+    SELECT
+      r.id,
+      DATE_FORMAT(r.next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
+      TIME_FORMAT(r.preferred_time, '%H:%i:%s') AS preferred_time,
+      u.timezone
+    FROM reminders r
+    JOIN users u ON r.user_id = u.id
+    WHERE r.next_reminder_date IS NOT NULL
+      AND r.next_trigger_at IS NULL
+  `);
+
+  for (const row of unbackfilled) {
+    const triggerAt = computeTriggerAtUtc(
+      row.next_reminder_date,
+      row.preferred_time,
+      row.timezone || 'Asia/Kathmandu',
+    );
+    await pool.execute(
+      'UPDATE reminders SET next_trigger_at = ? WHERE id = ?',
+      [triggerAt, row.id],
+    );
+  }
+
+  if (!silent) {
+    if (unbackfilled.length > 0) {
+      console.log(`🔄 Backfilled next_trigger_at for ${unbackfilled.length} existing reminder(s)`);
+    }
+    console.log('\n✅ All migrations completed successfully.');
+  }
 }
 
-runMigrations();
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  runMigrations()
+    .then(async () => {
+      await closePool();
+      process.exit(0);
+    })
+    .catch(async () => {
+      await closePool();
+      process.exit(1);
+    });
+}

@@ -21,12 +21,15 @@ export class EmailChannel extends NotificationChannel {
         host: env.SMTP_HOST,
         port: env.SMTP_PORT,
         secure: env.SMTP_PORT === 465,
+        pool: true,
+        maxConnections: 5,
+        maxMessages: 100,
         auth: {
           user: env.SMTP_USER,
           pass: env.SMTP_PASS,
         },
       });
-      console.log(`✅ [EmailChannel] Nodemailer initialized with SMTP host: ${env.SMTP_HOST}`);
+      console.log(`✅ [EmailChannel] Nodemailer initialized (pooled) with SMTP host: ${env.SMTP_HOST}`);
     } else {
       console.log('⚠️  [EmailChannel] SMTP credentials not configured in .env. Falling back to console logging.');
     }
