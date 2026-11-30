@@ -1,16 +1,33 @@
-# React + Vite
+# Frontend — Notification & Reminder System
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + Vite + Tailwind CSS v4 client and superadmin interface for managing deadline reminders, client contacts, notification history, and channel diagnostics.
 
-Currently, two official plugins are available:
+---
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Scripts
 
-## React Compiler
+```bash
+npm install      # Install dependencies
+npm run dev      # Start Vite dev server on http://localhost:5173 (proxies /api -> localhost:5000)
+npm run build    # Build production bundle into dist/
+npm run lint     # Run oxlint across src/
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+---
 
-## Expanding the Oxlint configuration
+## Routes & Pages
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+| Route | Component | Description |
+| :--- | :--- | :--- |
+| `/dashboard` | `ClientDashboard.jsx` | Summary KPIs and upcoming reminder preview |
+| `/reminders` | `MyReminders.jsx` | Filterable reminders table, inline create/edit (`ReminderForm.jsx`), snooze, complete, disable/enable, inline custom category creation |
+| `/clients` | `Clients.jsx` | CRUD management for external client contacts |
+| `/history` | `ClientHistory.jsx` | Searchable Push / Email / SMS audit delivery logs |
+| `/account` | `AccountRegistration.jsx` | Login, registration, password reset, profile/timezone editing, and device Web Push opt-in (`public/sw.js`) |
+| `/admin/*` | `AdminLayout.jsx` + `admin/*` | Superadmin console: platform metrics, account Email/SMS channel toggles, system logs, and channel connection diagnostics + test sends |
+
+---
+
+## Web Push Note
+
+Device Web Push registration uses [public/sw.js](public/sw.js) and [src/utils/pushHelper.js](src/utils/pushHelper.js). It works on `http://localhost` during development and requires HTTPS in production.
