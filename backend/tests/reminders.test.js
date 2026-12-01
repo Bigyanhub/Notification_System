@@ -25,15 +25,21 @@ describe('Reminders CRUD, Calculation Engine & Multi-Tenant Isolation Tests', ()
   let reminderAId = null;
 
   beforeAll(async () => {
-    // Register User A
+    // Register & verify User A
     const resA = await request(app).post('/api/auth/register').send(userA);
-    tokenA = resA.body.data.token;
-    userAId = resA.body.data.user.id;
+    const verA = await request(app)
+      .post('/api/auth/verify-email')
+      .send({ token: resA.body.data.verificationToken });
+    tokenA = verA.body.data.token;
+    userAId = verA.body.data.user.id;
 
-    // Register User B
+    // Register & verify User B
     const resB = await request(app).post('/api/auth/register').send(userB);
-    tokenB = resB.body.data.token;
-    userBId = resB.body.data.user.id;
+    const verB = await request(app)
+      .post('/api/auth/verify-email')
+      .send({ token: resB.body.data.verificationToken });
+    tokenB = verB.body.data.token;
+    userBId = verB.body.data.user.id;
   });
 
   afterAll(async () => {

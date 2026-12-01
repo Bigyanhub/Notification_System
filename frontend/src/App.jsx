@@ -9,6 +9,7 @@ import MyReminders from "./client/MyReminders";
 import Clients from "./client/Clients";
 import ClientHistory from "./client/ClientHistory";
 import AccountRegistration from "./client/AccountRegistration";
+import VerifyEmail from "./client/VerifyEmail";
 
 // Admin Side Pages
 import AdminLayout from "./admin/AdminLayout";
@@ -33,6 +34,7 @@ export default function App() {
             <Route path="/clients" element={<Clients />} />
             <Route path="/history" element={<ClientHistory />} />
             <Route path="/account" element={<AccountRegistration />} />
+            <Route path="/verify-email" element={<VerifyEmail />} />
           </Route>
 
           {/* Admin Side Routes (/admin) */}

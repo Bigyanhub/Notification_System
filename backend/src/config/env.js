@@ -46,6 +46,13 @@ const envSchema = z.object({
   // Server
   PORT: z.coerce.number().int().positive().default(5000),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  FRONTEND_URL: z
+    .string()
+    .trim()
+    .optional()
+    .refine((val) => !val || /^https?:\/\/.+/.test(val), {
+      message: 'FRONTEND_URL must be an http:// or https:// URL',
+    }),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
   // Database

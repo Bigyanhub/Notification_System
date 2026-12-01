@@ -29,6 +29,7 @@ export const MIGRATION_FILES = [
   'migrations/003_create_password_resets.sql',
   'migrations/004_multi_tenant_email_scope.sql',
   'migrations/005_add_next_trigger_at.sql',
+  'migrations/006_add_email_verification.sql',
 ];
 
 /**
@@ -36,6 +37,7 @@ export const MIGRATION_FILES = [
  */
 export async function runMigrations({ silent = false } = {}) {
   if (!silent) console.log('🔄 Starting database migrations...\n');
+  let addedEmailVerifiedColumn = false;
 
   for (const file of MIGRATION_FILES) {
     const filePath = path.join(__dirname, file);
@@ -67,6 +69,12 @@ export async function runMigrations({ silent = false } = {}) {
     for (const statement of statements) {
       try {
         await pool.execute(statement);
+        if (
+          file === 'migrations/006_add_email_verification.sql' &&
+          statement.includes('ADD COLUMN email_verified_at')
+        ) {
+          addedEmailVerifiedColumn = true;
+        }
       } catch (err) {
         if (
           err.errno === 1060 ||
@@ -87,6 +95,20 @@ export async function runMigrations({ silent = false } = {}) {
     }
 
     if (!silent) console.log(`   ✅ ${file} completed`);
+  }
+
+  // One-time backfill for pre-existing primary active accounts when email_verified_at is first introduced
+  if (addedEmailVerifiedColumn) {
+    const [backfillRes] = await pool.execute(`
+      UPDATE users
+      SET email_verified_at = NOW()
+      WHERE account_id IS NULL
+        AND status = 'active'
+        AND email_verified_at IS NULL
+    `);
+    if (!silent && backfillRes.affectedRows > 0) {
+      console.log(`🔄 Backfilled email_verified_at for ${backfillRes.affectedRows} existing account(s)`);
+    }
   }
 
   // Backfill next_trigger_at for existing reminders that predate migration 005
