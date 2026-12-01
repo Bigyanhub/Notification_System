@@ -21,20 +21,12 @@ import {
   subscribeToWebPush,
   unsubscribeFromWebPush,
 } from '../utils/pushHelper';
-
-const TIMEZONES = [
-  'Asia/Kathmandu',
-  'UTC',
-  'Asia/Kolkata',
-  'America/New_York',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Asia/Tokyo',
-  'Australia/Sydney',
-];
+import { detectBrowserTimezone, getTimezoneOptions } from '../utils/timezones';
 
 export default function AccountRegistration() {
   const { user, isAuthenticated, login, register, logout, updateProfile } = useAuth();
+  const defaultTimezone = detectBrowserTimezone();
+  const timezoneOptions = getTimezoneOptions(user?.timezone);
 
   // 'login' | 'register' | 'forgot' | 'reset'
   const [mode, setMode] = useState('login');
@@ -43,7 +35,7 @@ export default function AccountRegistration() {
     email: '',
     password: '',
     phone: '',
-    timezone: 'Asia/Kathmandu',
+    timezone: defaultTimezone,
     resetToken: '',
     newPassword: '',
   });
@@ -262,7 +254,7 @@ export default function AccountRegistration() {
                     onChange={(e) => setProfileForm((p) => ({ ...p, timezone: e.target.value }))}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                   >
-                    {TIMEZONES.map((tz) => (
+                    {timezoneOptions.map((tz) => (
                       <option key={tz} value={tz}>
                         {tz}
                       </option>
@@ -533,7 +525,7 @@ export default function AccountRegistration() {
                   onChange={handleChange}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
                 >
-                  {TIMEZONES.map((tz) => (
+                  {timezoneOptions.map((tz) => (
                     <option key={tz} value={tz}>
                       {tz}
                     </option>

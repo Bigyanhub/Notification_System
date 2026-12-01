@@ -265,6 +265,30 @@ export function advanceRecurrence({
 }
 
 /**
+ * Converts a user-local reminder date ('YYYY-MM-DD') and preferred time ('HH:mm:ss')
+ * in the user's IANA timezone into a UTC MySQL DATETIME string ('YYYY-MM-DD HH:mm:ss').
+ *
+ * @param {string|null} nextReminderDate
+ * @param {string} [preferredTime='09:00:00']
+ * @param {string} [timezone='Asia/Kathmandu']
+ * @returns {string|null}
+ */
+export function computeTriggerAtUtc(
+  nextReminderDate,
+  preferredTime = '09:00:00',
+  timezone = 'Asia/Kathmandu',
+) {
+  if (!nextReminderDate) return null;
+  const datePart = String(nextReminderDate).trim().slice(0, 10);
+  const timePart = normalizeTime(preferredTime);
+  const localDt = DateTime.fromISO(`${datePart}T${timePart}`, { zone: timezone || 'Asia/Kathmandu' });
+  if (!localDt.isValid) {
+    throw new Error(`Invalid trigger datetime: ${datePart}T${timePart} in ${timezone}`);
+  }
+  return localDt.toUTC().toFormat('yyyy-MM-dd HH:mm:ss');
+}
+
+/**
  * Computes a new next_reminder_date when a reminder is snoozed.
  *
  * @param {Object} params

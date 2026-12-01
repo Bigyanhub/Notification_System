@@ -1,10 +1,40 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
-// Load .env as early as possible — this module is the first to read process.env.
-// In ES modules, static imports are hoisted above module-level code, so dotenv
-// must be called HERE (inside the first module that needs env vars), not in server.js.
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const backendRoot = path.resolve(__dirname, '../..');
+
+const testEnvPath = path.join(backendRoot, '.env.test');
+const defaultEnvPath = path.join(backendRoot, '.env');
+
+if (process.env.NODE_ENV === 'test') {
+  if (fs.existsSync(testEnvPath)) {
+    dotenv.config({ path: testEnvPath, override: true });
+  } else {
+    dotenv.config({ path: defaultEnvPath });
+    // Isolate tests even if a teammate hasn't created .env.test yet
+    if (
+      process.env.DB_NAME &&
+      !process.env.DB_NAME.endsWith('_test') &&
+      !process.env.DB_NAME.endsWith('_test_db')
+    ) {
+      process.env.DB_NAME = `${process.env.DB_NAME}_test`;
+    }
+    delete process.env.VAPID_PUBLIC_KEY;
+    delete process.env.VAPID_PRIVATE_KEY;
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    delete process.env.SMS_GATEWAY_URL;
+    delete process.env.SMS_API_KEY;
+  }
+} else {
+  dotenv.config({ path: defaultEnvPath });
+}
 
 /**
  * Fail-fast environment variable validation.

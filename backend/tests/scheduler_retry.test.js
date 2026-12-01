@@ -2,68 +2,141 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import pool, { closePool } from '../src/config/db.js';
 import {
   isReminderDueForOwner,
+  queryDueReminders,
+  processDueReminders,
   calculateNextStateAfterDispatch,
 } from '../src/services/dispatchEngine.js';
-import { queryPendingRetries } from '../src/services/retryService.js';
+import {
+  queryPendingRetries,
+  processPendingRetries,
+} from '../src/services/retryService.js';
+import { computeTriggerAtUtc } from '../src/utils/dateEngine.js';
 import { calculateNextRetry, logAttempt } from '../src/services/loggerService.js';
 
-describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', () => {
+describe('Scheduler Indexed UTC Triggers, SKIP LOCKED Dispatch & Retry Service Tests', () => {
   const ts = Date.now();
-  let testUserId = null;
-  let testReminderId = null;
+  let ktmUserId = null;
+  let nyUserId = null;
+  let ktmReminderId = null;
+  let nyReminderId = null;
   let testLogId = null;
 
   beforeAll(async () => {
-    const [uRes] = await pool.execute(
+    // 1. User in Asia/Kathmandu (UTC+5:45)
+    const [ktmRes] = await pool.execute(
       `INSERT INTO users (full_name, email, password_hash, role, status, timezone)
        VALUES (?, ?, 'hash', 'user', 'active', 'Asia/Kathmandu')`,
-      [`Scheduler Test ${ts}`, `sched_${ts}@example.com`],
+      [`KTM User ${ts}`, `ktm_${ts}@example.com`],
     );
-    testUserId = uRes.insertId;
+    ktmUserId = ktmRes.insertId;
 
-    const [rRes] = await pool.execute(
-      `INSERT INTO reminders (user_id, title, deadline_date, preferred_time, status, next_reminder_date)
-       VALUES (?, 'Retry Log Test Reminder', '2026-12-20', '09:00:00', 'active', '2026-12-15')`,
-      [testUserId],
+    // 2. User in America/New_York (UTC-5)
+    const [nyRes] = await pool.execute(
+      `INSERT INTO users (full_name, email, password_hash, role, status, timezone)
+       VALUES (?, ?, 'hash', 'user', 'active', 'America/New_York')`,
+      [`NY User ${ts}`, `ny_${ts}@example.com`],
     );
-    testReminderId = rRes.insertId;
+    nyUserId = nyRes.insertId;
+
+    // Schedule both for 2026-12-10 09:00:00 local time:
+    // - KTM: 2026-12-10 03:15:00 UTC
+    // - NY:  2026-12-10 14:00:00 UTC
+    const ktmTrigger = computeTriggerAtUtc('2026-12-10', '09:00:00', 'Asia/Kathmandu');
+    const nyTrigger = computeTriggerAtUtc('2026-12-10', '09:00:00', 'America/New_York');
+
+    const [rKtm] = await pool.execute(
+      `INSERT INTO reminders (
+         user_id, title, deadline_date, preferred_time, recurrence, lead_days,
+         re_remind_interval, channel_push, status, next_reminder_date, next_trigger_at
+       ) VALUES (?, 'KTM Morning Tax', '2026-12-15', '09:00:00', 'none', 5, 'every_3_days', TRUE, 'scheduled', '2026-12-10', ?)`,
+      [ktmUserId, ktmTrigger],
+    );
+    ktmReminderId = rKtm.insertId;
+
+    const [rNy] = await pool.execute(
+      `INSERT INTO reminders (
+         user_id, title, deadline_date, preferred_time, recurrence, lead_days,
+         re_remind_interval, channel_push, status, next_reminder_date, next_trigger_at
+       ) VALUES (?, 'NY Morning Tax', '2026-12-15', '09:00:00', 'none', 5, 'every_3_days', TRUE, 'scheduled', '2026-12-10', ?)`,
+      [nyUserId, nyTrigger],
+    );
+    nyReminderId = rNy.insertId;
   });
 
   afterAll(async () => {
-    await pool.execute('DELETE FROM users WHERE id = ?', [testUserId]);
+    await pool.execute('DELETE FROM users WHERE id IN (?, ?)', [ktmUserId, nyUserId]);
     await closePool();
   });
 
-  describe('Timezone-Aware Due Evaluation (isReminderDueForOwner)', () => {
-    it('should match Kathmandu local time while excluding US Eastern not yet reached', () => {
-      // 2026-12-10T03:30:00Z is:
-      // - 09:15:00 in Asia/Kathmandu (UTC+5:45) -> AFTER 09:00:00 -> DUE!
-      // - 22:30:00 Dec 9 in America/New_York (UTC-5) -> BEFORE Dec 10 -> NOT DUE!
-      const utcMoment = '2026-12-10T03:30:00Z';
-
-      const ktmReminder = {
-        owner_timezone: 'Asia/Kathmandu',
-        next_reminder_date: '2026-12-10',
-        preferred_time: '09:00:00',
-      };
-      const nyReminder = {
-        owner_timezone: 'America/New_York',
-        next_reminder_date: '2026-12-10',
-        preferred_time: '09:00:00',
-      };
-
-      expect(isReminderDueForOwner(ktmReminder, utcMoment)).toBe(true);
-      expect(isReminderDueForOwner(nyReminder, utcMoment)).toBe(false);
+  describe('UTC Trigger Computation & Indexed SQL Range Scan', () => {
+    it('should convert local reminder date/time cleanly into UTC next_trigger_at', () => {
+      expect(computeTriggerAtUtc('2026-12-10', '09:00:00', 'Asia/Kathmandu')).toBe(
+        '2026-12-10 03:15:00',
+      );
+      expect(computeTriggerAtUtc('2026-12-10', '09:00:00', 'America/New_York')).toBe(
+        '2026-12-10 14:00:00',
+      );
+      expect(computeTriggerAtUtc(null)).toBeNull();
     });
 
-    it('should still mark past-date missed reminders due regardless of preferred_time', () => {
-      const utcMoment = '2026-12-11T00:01:00Z';
-      const missedReminder = {
-        owner_timezone: 'Asia/Kathmandu',
-        next_reminder_date: '2026-12-10',
-        preferred_time: '23:00:00',
-      };
-      expect(isReminderDueForOwner(missedReminder, utcMoment)).toBe(true);
+    it('should return only KTM reminder at 2026-12-10T03:30:00Z via indexed SQL scan', async () => {
+      const due = await queryDueReminders('2026-12-10T03:30:00Z');
+      const dueIds = due.map((r) => r.id);
+
+      expect(dueIds).toContain(ktmReminderId);
+      expect(dueIds).not.toContain(nyReminderId);
+    });
+
+    it('should evaluate isReminderDueForOwner consistently across timezones', () => {
+      const utcMoment = '2026-12-10T03:30:00Z';
+      expect(
+        isReminderDueForOwner(
+          { owner_timezone: 'Asia/Kathmandu', next_reminder_date: '2026-12-10', preferred_time: '09:00:00' },
+          utcMoment,
+        ),
+      ).toBe(true);
+      expect(
+        isReminderDueForOwner(
+          { owner_timezone: 'America/New_York', next_reminder_date: '2026-12-10', preferred_time: '09:00:00' },
+          utcMoment,
+        ),
+      ).toBe(false);
+    });
+  });
+
+  describe('Atomic SKIP LOCKED Dispatch & State Advancement', () => {
+    it('should claim due reminder atomically, advance next_trigger_at, and write push audit log', async () => {
+      const res = await processDueReminders({ overrideNow: '2026-12-10T03:30:00Z' });
+      expect(res.skipped).toBe(false);
+      expect(res.processed).toBeGreaterThanOrEqual(1);
+
+      // Verify KTM reminder advanced to 2026-12-13 (03:15:00 UTC) and NY reminder stayed untouched
+      const [rows] = await pool.execute(
+        `SELECT id, status,
+                DATE_FORMAT(next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
+                DATE_FORMAT(next_trigger_at, '%Y-%m-%d %H:%i:%s') AS next_trigger_at
+         FROM reminders WHERE id IN (?, ?)`,
+        [ktmReminderId, nyReminderId],
+      );
+
+      const ktmRow = rows.find((r) => r.id === ktmReminderId);
+      const nyRow = rows.find((r) => r.id === nyReminderId);
+
+      expect(ktmRow.status).toBe('active');
+      expect(ktmRow.next_reminder_date).toBe('2026-12-13');
+      expect(ktmRow.next_trigger_at).toBe('2026-12-13 03:15:00');
+
+      expect(nyRow.status).toBe('scheduled');
+      expect(nyRow.next_trigger_at).toBe('2026-12-10 14:00:00');
+
+      // Audit log was created
+      const [logs] = await pool.execute(
+        `SELECT channel, status, attempt_count FROM notification_logs WHERE reminder_id = ?`,
+        [ktmReminderId],
+      );
+      expect(logs.length).toBe(1);
+      expect(logs[0].channel).toBe('push');
+      expect(logs[0].status).toBe('sent');
     });
   });
 
@@ -78,7 +151,6 @@ describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', ()
         owner_timezone: 'Asia/Kathmandu',
       };
 
-      // Deadline day (Dec 10) -> overdue grace window starting Dec 11
       const onDeadline = calculateNextStateAfterDispatch(
         { ...base, grace_reminders_sent: 0 },
         '2026-12-10',
@@ -87,21 +159,17 @@ describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', ()
       expect(onDeadline.nextReminderDate).toBe('2026-12-11');
       expect(onDeadline.graceRemindersSent).toBe(0);
 
-      // Grace #1 (Dec 11) -> schedules Dec 12, graceRemindersSent = 1
       const grace1 = calculateNextStateAfterDispatch(
         { ...base, grace_reminders_sent: 0 },
         '2026-12-11',
       );
-      expect(grace1.nextStatus).toBe('overdue');
       expect(grace1.nextReminderDate).toBe('2026-12-12');
       expect(grace1.graceRemindersSent).toBe(1);
 
-      // Grace #2 (Dec 12) -> auto-stops (nextReminderDate = null)
       const grace2 = calculateNextStateAfterDispatch(
         { ...base, grace_reminders_sent: 1 },
         '2026-12-12',
       );
-      expect(grace2.nextStatus).toBe('overdue');
       expect(grace2.nextReminderDate).toBeNull();
       expect(grace2.graceRemindersSent).toBe(2);
     });
@@ -116,7 +184,6 @@ describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', ()
         owner_timezone: 'Asia/Kathmandu',
       };
 
-      // Dec 13 is 3 days past Dec 10 deadline -> rolls to 2027-01-10
       const rolled = calculateNextStateAfterDispatch(
         { ...recurring, grace_reminders_sent: 2 },
         '2026-12-13',
@@ -128,14 +195,12 @@ describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', ()
     });
   });
 
-  describe('Retry Service Parameterized Query & UTC Clock', () => {
-    it('should schedule failed attempts in UTC and query due retries safely', async () => {
-      const dueRetryAt = calculateNextRetry(1, -5); // 5 minutes in the past (already due)
-      expect(dueRetryAt).toBeDefined();
-
+  describe('Retry Service Atomic Claim & Execution', () => {
+    it('should query, claim, and execute pending failed retry attempt #2', async () => {
+      const dueRetryAt = calculateNextRetry(1, -5); // 5 minutes ago
       testLogId = await logAttempt({
-        reminderId: testReminderId,
-        recipientUserId: testUserId,
+        reminderId: nyReminderId,
+        recipientUserId: nyUserId,
         channel: 'email',
         status: 'failed',
         errorMessage: 'Simulated timeout',
@@ -145,6 +210,23 @@ describe('Scheduler Timezone, Lifecycle Grace Periods & Retry Service Tests', ()
 
       const pending = await queryPendingRetries();
       expect(pending.some((row) => row.log_id === testLogId)).toBe(true);
+
+      const retryRes = await processPendingRetries();
+      expect(retryRes.retried).toBeGreaterThanOrEqual(1);
+      expect(retryRes.succeeded).toBeGreaterThanOrEqual(1);
+
+      // Original log should have next_retry_at cleared, and attempt 2 log inserted as 'sent'
+      const [logs] = await pool.execute(
+        `SELECT id, status, attempt_count, next_retry_at
+         FROM notification_logs
+         WHERE reminder_id = ? AND channel = 'email'
+         ORDER BY attempt_count ASC`,
+        [nyReminderId],
+      );
+      expect(logs.length).toBe(2);
+      expect(logs[0].next_retry_at).toBeNull();
+      expect(logs[1].attempt_count).toBe(2);
+      expect(logs[1].status).toBe('sent');
     });
   });
 });

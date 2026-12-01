@@ -17,20 +17,11 @@ import {
 } from 'lucide-react';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
-
-const TIMEZONES = [
-  'Asia/Kathmandu',
-  'UTC',
-  'Asia/Kolkata',
-  'America/New_York',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Asia/Tokyo',
-  'Australia/Sydney',
-];
+import { detectBrowserTimezone, getTimezoneOptions } from '../utils/timezones';
 
 export default function Clients() {
   const { isAuthenticated } = useAuth();
+  const defaultTimezone = detectBrowserTimezone();
   const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -43,7 +34,7 @@ export default function Clients() {
     fullName: '',
     email: '',
     phone: '',
-    timezone: 'Asia/Kathmandu',
+    timezone: defaultTimezone,
   });
 
   const fetchClients = useCallback(async () => {
@@ -73,7 +64,7 @@ export default function Clients() {
       fullName: '',
       email: '',
       phone: '',
-      timezone: 'Asia/Kathmandu',
+      timezone: defaultTimezone,
     });
     setError(null);
     setShowForm(true);
@@ -244,7 +235,7 @@ export default function Clients() {
                 onChange={(e) => setFormData((p) => ({ ...p, timezone: e.target.value }))}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
               >
-                {TIMEZONES.map((tz) => (
+                {getTimezoneOptions(formData.timezone).map((tz) => (
                   <option key={tz} value={tz}>
                     {tz}
                   </option>

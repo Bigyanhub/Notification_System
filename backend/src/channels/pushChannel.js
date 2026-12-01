@@ -65,26 +65,28 @@ export class PushChannel extends NotificationChannel {
       });
 
       let sentCount = 0;
-      for (const sub of subs) {
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: sub.endpoint,
-              keys: { p256dh: sub.p256dh, auth: sub.auth },
-            },
-            payload,
-          );
-          sentCount++;
-        } catch (err) {
-          // If browser push service reports subscription expired or invalid (404/410), auto-prune
-          if (err.statusCode === 404 || err.statusCode === 410) {
-            await pool.execute(`DELETE FROM push_subscriptions WHERE id = ?`, [sub.id]);
-            console.log(`🧹 [PushChannel] Pruned expired push subscription #${sub.id} for user #${userId}`);
-          } else {
-            console.error(`⚠️ [PushChannel] Error sending to endpoint #${sub.id}:`, err.message);
+      await Promise.allSettled(
+        subs.map(async (sub) => {
+          try {
+            await webpush.sendNotification(
+              {
+                endpoint: sub.endpoint,
+                keys: { p256dh: sub.p256dh, auth: sub.auth },
+              },
+              payload,
+            );
+            sentCount++;
+          } catch (err) {
+            // If browser push service reports subscription expired or invalid (404/410), auto-prune
+            if (err.statusCode === 404 || err.statusCode === 410) {
+              await pool.execute(`DELETE FROM push_subscriptions WHERE id = ?`, [sub.id]);
+              console.log(`🧹 [PushChannel] Pruned expired push subscription #${sub.id} for user #${userId}`);
+            } else {
+              console.error(`⚠️ [PushChannel] Error sending to endpoint #${sub.id}:`, err.message);
+            }
           }
-        }
-      }
+        }),
+      );
 
       return {
         success: sentCount > 0,

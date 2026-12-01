@@ -5,6 +5,7 @@ import {
   calculateInitialState,
   advanceRecurrence,
   calculateSnoozeDate,
+  computeTriggerAtUtc,
   normalizeTime,
 } from '../utils/dateEngine.js';
 
@@ -113,6 +114,7 @@ const REMINDER_SELECT_FIELDS = `
   r.status,
   DATE_FORMAT(r.last_reminded_at, '%Y-%m-%d %H:%i:%s') AS last_reminded_at,
   DATE_FORMAT(r.next_reminder_date, '%Y-%m-%d') AS next_reminder_date,
+  DATE_FORMAT(r.next_trigger_at, '%Y-%m-%d %H:%i:%s') AS next_trigger_at,
   r.grace_reminders_sent,
   r.created_at,
   r.updated_at,
@@ -263,7 +265,7 @@ export async function createReminder(req, res, next) {
     const userTimezone = await getUserTimezone(req.user.id);
     const normalizedTime = normalizeTime(preferredTime);
 
-    // 4. Calculate initial status and next_reminder_date
+    // 4. Calculate initial status, next_reminder_date, and UTC trigger timestamp
     const { status, nextReminderDate } = calculateInitialState({
       deadlineDate,
       preferredTime: normalizedTime,
@@ -272,6 +274,7 @@ export async function createReminder(req, res, next) {
       recurrence,
       timezone: userTimezone,
     });
+    const nextTriggerAt = computeTriggerAtUtc(nextReminderDate, normalizedTime, userTimezone);
 
     // 5. Insert reminder
     const [result] = await pool.execute(
@@ -279,8 +282,8 @@ export async function createReminder(req, res, next) {
         user_id, client_id, category_id, title, description,
         deadline_date, preferred_time, recurrence, lead_days, re_remind_interval,
         channel_push, channel_email, channel_sms, notify_account_holder_copy,
-        auto_delete_on_complete, status, next_reminder_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        auto_delete_on_complete, status, next_reminder_date, next_trigger_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
         clientId || null,
@@ -299,6 +302,7 @@ export async function createReminder(req, res, next) {
         autoDeleteOnComplete,
         status,
         nextReminderDate,
+        nextTriggerAt,
       ],
     );
 
@@ -504,6 +508,10 @@ export async function updateReminder(req, res, next) {
       newNextReminderDate = calculated.nextReminderDate;
     }
 
+    const newNextTriggerAt = isActiveLifecycle
+      ? computeTriggerAtUtc(newNextReminderDate, newPreferredTime, userTimezone)
+      : null;
+
     await pool.execute(
       `UPDATE reminders SET
         title = ?,
@@ -521,7 +529,8 @@ export async function updateReminder(req, res, next) {
         client_id = ?,
         category_id = ?,
         status = ?,
-        next_reminder_date = ?
+        next_reminder_date = ?,
+        next_trigger_at = ?
        WHERE id = ? AND user_id = ?`,
       [
         newTitle,
@@ -540,6 +549,7 @@ export async function updateReminder(req, res, next) {
         newCategoryId,
         newStatus,
         newNextReminderDate,
+        newNextTriggerAt,
         reminderId,
         req.user.id,
       ],
@@ -635,18 +645,25 @@ export async function updateReminderStatus(req, res, next) {
           preferredTime: reminder.preferred_time,
           timezone: userTimezone,
         });
+        const nextTriggerAt = computeTriggerAtUtc(
+          nextCycle.nextReminderDate,
+          reminder.preferred_time,
+          userTimezone,
+        );
 
         await pool.execute(
           `UPDATE reminders SET
             deadline_date = ?,
             status = ?,
             next_reminder_date = ?,
+            next_trigger_at = ?,
             grace_reminders_sent = 0
            WHERE id = ? AND user_id = ?`,
           [
             nextCycle.deadlineDate,
             nextCycle.status,
             nextCycle.nextReminderDate,
+            nextTriggerAt,
             reminderId,
             req.user.id,
           ],
@@ -667,7 +684,8 @@ export async function updateReminderStatus(req, res, next) {
         await pool.execute(
           `UPDATE reminders SET
             status = 'completed',
-            next_reminder_date = NULL
+            next_reminder_date = NULL,
+            next_trigger_at = NULL
            WHERE id = ? AND user_id = ?`,
           [reminderId, req.user.id],
         );
@@ -680,13 +698,19 @@ export async function updateReminderStatus(req, res, next) {
         days: days || 1,
         timezone: userTimezone,
       });
+      const nextTriggerAt = computeTriggerAtUtc(
+        snoozeDate,
+        reminder.preferred_time,
+        userTimezone,
+      );
 
       await pool.execute(
         `UPDATE reminders SET
           next_reminder_date = ?,
+          next_trigger_at = ?,
           status = 'active'
          WHERE id = ? AND user_id = ?`,
-        [snoozeDate, reminderId, req.user.id],
+        [snoozeDate, nextTriggerAt, reminderId, req.user.id],
       );
     }
 
@@ -695,7 +719,8 @@ export async function updateReminderStatus(req, res, next) {
       await pool.execute(
         `UPDATE reminders SET
           status = 'disabled',
-          next_reminder_date = NULL
+          next_reminder_date = NULL,
+          next_trigger_at = NULL
          WHERE id = ? AND user_id = ?`,
         [reminderId, req.user.id],
       );
@@ -711,13 +736,19 @@ export async function updateReminderStatus(req, res, next) {
         recurrence: reminder.recurrence,
         timezone: userTimezone,
       });
+      const nextTriggerAt = computeTriggerAtUtc(
+        calculated.nextReminderDate,
+        reminder.preferred_time,
+        userTimezone,
+      );
 
       await pool.execute(
         `UPDATE reminders SET
           status = ?,
-          next_reminder_date = ?
+          next_reminder_date = ?,
+          next_trigger_at = ?
          WHERE id = ? AND user_id = ?`,
-        [calculated.status, calculated.nextReminderDate, reminderId, req.user.id],
+        [calculated.status, calculated.nextReminderDate, nextTriggerAt, reminderId, req.user.id],
       );
     }
 
