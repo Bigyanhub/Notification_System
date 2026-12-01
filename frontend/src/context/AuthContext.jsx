@@ -52,14 +52,18 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
   }, [token, logout]);
 
-  const login = async (email, password) => {
-    const res = await api.post('/auth/login', { email, password });
-    const { token: newToken, user: newUser } = res.data;
-
+  const applySession = useCallback((newToken, newUser) => {
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem('token', newToken);
     localStorage.setItem('user', JSON.stringify(newUser));
+  }, []);
+
+  const login = async (email, password) => {
+    const res = await api.post('/auth/login', { email, password });
+    const { token: newToken, user: newUser } = res.data;
+
+    applySession(newToken, newUser);
     return newUser;
   };
 
@@ -71,14 +75,29 @@ export function AuthProvider({ children }) {
       phone: phone || null,
       timezone: timezone || 'Asia/Kathmandu',
     });
-    const { token: newToken, user: newUser } = res.data;
 
-    setToken(newToken);
-    setUser(newUser);
-    localStorage.setItem('token', newToken);
-    localStorage.setItem('user', JSON.stringify(newUser));
-    return newUser;
+    if (res.data?.token && res.data?.user) {
+      applySession(res.data.token, res.data.user);
+    }
+
+    return res.data;
   };
+
+  const verifyEmail = useCallback(
+    async (verificationToken) => {
+      const res = await api.post('/auth/verify-email', { token: verificationToken });
+      if (res.data?.token && res.data?.user) {
+        applySession(res.data.token, res.data.user);
+      }
+      return res.data;
+    },
+    [applySession],
+  );
+
+  const resendVerification = useCallback(async (email) => {
+    const res = await api.post('/auth/resend-verification', { email });
+    return res.data;
+  }, []);
 
   const refreshProfile = async () => {
     if (!token) return;
@@ -117,6 +136,8 @@ export function AuthProvider({ children }) {
         isAdmin: user?.role === 'superadmin',
         login,
         register,
+        verifyEmail,
+        resendVerification,
         logout,
         refreshProfile,
         updateProfile,

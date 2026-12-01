@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import app from '../src/server.js';
 import pool, { closePool } from '../src/config/db.js';
+import emailChannel from '../src/channels/emailChannel.js';
 
 describe('Authentication & RBAC Integration Tests', () => {
   const timestamp = Date.now();
@@ -13,6 +14,8 @@ describe('Authentication & RBAC Integration Tests', () => {
   const updatedPassword = 'NewPassword456!';
   let userToken = null;
   let userId = null;
+  let firstVerificationToken = null;
+  let latestVerificationToken = null;
 
   const adminEmail = `admin_test_${timestamp}@example.com`;
   let adminToken = null;
@@ -20,12 +23,10 @@ describe('Authentication & RBAC Integration Tests', () => {
   beforeAll(async () => {
     // Create an admin user directly for RBAC testing
     const [res] = await pool.execute(
-      `INSERT INTO users (full_name, email, password_hash, role, status)
-       VALUES (?, ?, '$2b$10$w1L.rG2H7hV03NskT29K4OKy4k27n4aG081g1F0J0wIe3B3M9o5hW', 'superadmin', 'active')`,
+      `INSERT INTO users (full_name, email, password_hash, role, status, email_verified_at)
+       VALUES (?, ?, '$2b$10$w1L.rG2H7hV03NskT29K4OKy4k27n4aG081g1F0J0wIe3B3M9o5hW', 'superadmin', 'active', NOW())`,
       ['Test SuperAdmin', adminEmail]
     );
-    // Log in admin to get token
-    // The hash above is for 'AdminPass123!' or we can generate JWT directly or login after hashing
   });
 
   afterAll(async () => {
@@ -61,23 +62,142 @@ describe('Authentication & RBAC Integration Tests', () => {
       expect(res.body.success).toBe(false);
     });
 
-    it('should successfully register a new user and return a JWT token', async () => {
+    it('should successfully register a new user, require email verification, and not return a JWT yet', async () => {
       const res = await request(app)
         .post('/api/auth/register')
         .send(testUser);
 
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
-      expect(res.body.data.token).toBeDefined();
+      expect(res.body.data.requiresVerification).toBe(true);
+      expect(res.body.data.token).toBeUndefined();
+      expect(res.body.data.verificationToken).toBeDefined();
       expect(res.body.data.user).toBeDefined();
       expect(res.body.data.user.email).toBe(testUser.email);
+      expect(res.body.data.user.email_verified_at).toBeNull();
       expect(res.body.data.user.password_hash).toBeUndefined();
 
-      userToken = res.body.data.token;
+      firstVerificationToken = res.body.data.verificationToken;
       userId = res.body.data.user.id;
     });
 
-    it('should reject registration when email already exists', async () => {
+    it('should reject re-registering an unverified email with 409 EMAIL_UNVERIFIED', async () => {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send(testUser);
+
+      expect(res.status).toBe(409);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('EMAIL_UNVERIFIED');
+    });
+  });
+
+  describe('Email Verification & Resend Flow', () => {
+    it('should block login for unverified user with 403 EMAIL_NOT_VERIFIED when password matches', async () => {
+      const res = await request(app)
+        .post('/api/auth/login')
+        .send({
+          email: testUser.email,
+          password: testUser.password,
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('EMAIL_NOT_VERIFIED');
+    });
+
+    it('should still reject unverified login with wrong password using 401 INVALID_CREDENTIALS', async () => {
+      const res = await request(app)
+        .post('/api/auth/login')
+        .send({
+          email: testUser.email,
+          password: 'WrongPassword!',
+        });
+
+      expect(res.status).toBe(401);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
+    });
+
+    it('should resend verification link and invalidate the previous token', async () => {
+      const resendRes = await request(app)
+        .post('/api/auth/resend-verification')
+        .send({ email: testUser.email });
+
+      expect(resendRes.status).toBe(200);
+      expect(resendRes.body.success).toBe(true);
+      expect(resendRes.body.data.verificationToken).toBeDefined();
+      expect(resendRes.body.data.verificationToken).not.toBe(firstVerificationToken);
+      latestVerificationToken = resendRes.body.data.verificationToken;
+
+      const oldVerifyRes = await request(app)
+        .post('/api/auth/verify-email')
+        .send({ token: firstVerificationToken });
+
+      expect(oldVerifyRes.status).toBe(400);
+      expect(oldVerifyRes.body.success).toBe(false);
+      expect(oldVerifyRes.body.error.code).toBe('INVALID_VERIFICATION_TOKEN');
+    });
+
+    it('should reject an unknown verification token', async () => {
+      const res = await request(app)
+        .post('/api/auth/verify-email')
+        .send({ token: 'nonexistent-token-123' });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error.code).toBe('INVALID_VERIFICATION_TOKEN');
+    });
+
+    it('should reject an expired verification token', async () => {
+      await pool.execute(
+        'UPDATE email_verifications SET expires_at = DATE_SUB(NOW(), INTERVAL 1 MINUTE) WHERE user_id = ? AND used_at IS NULL',
+        [userId],
+      );
+
+      const expiredRes = await request(app)
+        .post('/api/auth/verify-email')
+        .send({ token: latestVerificationToken });
+
+      expect(expiredRes.status).toBe(400);
+      expect(expiredRes.body.success).toBe(false);
+      expect(expiredRes.body.error.code).toBe('VERIFICATION_TOKEN_EXPIRED');
+
+      // Resend a fresh valid token for subsequent tests
+      const resendRes = await request(app)
+        .post('/api/auth/resend-verification')
+        .send({ email: testUser.email });
+      expect(resendRes.status).toBe(200);
+      latestVerificationToken = resendRes.body.data.verificationToken;
+    });
+
+    it('should verify email with a valid token and return a JWT', async () => {
+      const res = await request(app)
+        .post('/api/auth/verify-email')
+        .send({ token: latestVerificationToken });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.verified).toBe(true);
+      expect(res.body.data.token).toBeDefined();
+      expect(res.body.data.user.email).toBe(testUser.email);
+      expect(res.body.data.user.email_verified_at).toBeTruthy();
+
+      userToken = res.body.data.token;
+    });
+
+    it('should not issue a new JWT when replaying an already-used verification link', async () => {
+      const res = await request(app)
+        .post('/api/auth/verify-email')
+        .send({ token: latestVerificationToken });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.alreadyVerified).toBe(true);
+      expect(res.body.data.token).toBeUndefined();
+    });
+
+    it('should reject registration when verified email already exists with 409 EMAIL_EXISTS', async () => {
       const res = await request(app)
         .post('/api/auth/register')
         .send(testUser);
@@ -85,6 +205,46 @@ describe('Authentication & RBAC Integration Tests', () => {
       expect(res.status).toBe(409);
       expect(res.body.success).toBe(false);
       expect(res.body.error.code).toBe('EMAIL_EXISTS');
+    });
+
+    it('should return generic 200 without token on resend-verification for unknown or already-verified emails', async () => {
+      const verifiedRes = await request(app)
+        .post('/api/auth/resend-verification')
+        .send({ email: testUser.email });
+      expect(verifiedRes.status).toBe(200);
+      expect(verifiedRes.body.data.verificationToken).toBeUndefined();
+
+      const unknownRes = await request(app)
+        .post('/api/auth/resend-verification')
+        .send({ email: `unknown_${timestamp}@example.com` });
+      expect(unknownRes.status).toBe(200);
+      expect(unknownRes.body.data.verificationToken).toBeUndefined();
+    });
+
+    it('should roll back newly created user if initial verification email delivery fails', async () => {
+      const tempEmail = `mail_fail_${timestamp}@example.com`;
+      const spy = vi
+        .spyOn(emailChannel, 'send')
+        .mockResolvedValueOnce({ success: false, error: 'SMTP unavailable', channel: 'email' });
+
+      try {
+        const res = await request(app)
+          .post('/api/auth/register')
+          .send({
+            fullName: 'Mail Fail User',
+            email: tempEmail,
+            password: 'Password123!',
+          });
+
+        expect(res.status).toBe(503);
+        expect(res.body.success).toBe(false);
+        expect(res.body.error.code).toBe('EMAIL_DELIVERY_FAILED');
+
+        const [rows] = await pool.execute('SELECT id FROM users WHERE email = ?', [tempEmail]);
+        expect(rows.length).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 

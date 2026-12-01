@@ -21,6 +21,25 @@ export const authLimiter = rateLimit({
 });
 
 /**
+ * Rate limiter for email verification & resend endpoints.
+ * Max 10 attempts per 15-minute window per IP.
+ */
+export const verificationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10,
+  skip: (req) => process.env.NODE_ENV === 'test' && !req.headers['x-test-ratelimit'],
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      message: 'Too many verification attempts. Please try again after 15 minutes.',
+      code: 'RATE_LIMITED',
+    },
+  },
+});
+
+/**
  * General API rate limiter — lighter, for non-auth routes.
  * Max 100 requests per minute per IP.
  */

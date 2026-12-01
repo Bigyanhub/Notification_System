@@ -11,6 +11,19 @@ function escapeHtml(value = '') {
     .replace(/'/g, '&#39;');
 }
 
+function getSafeHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export class EmailChannel extends NotificationChannel {
   constructor() {
     super('email');
@@ -75,6 +88,20 @@ export class EmailChannel extends NotificationChannel {
       const deadlineBadge = metadata.deadlineDate
         ? `<div style="display:inline-block;margin-top:12px;padding:6px 12px;background:#edf2f7;border-radius:6px;font-size:13px;color:#2d3748;"><strong>Deadline:</strong> ${escapeHtml(metadata.deadlineDate)}</div>`
         : '';
+      const safeActionUrl = getSafeHttpUrl(metadata.actionUrl);
+      const actionButton = safeActionUrl
+        ? `
+          <div style="margin-top:20px;">
+            <a href="${escapeHtml(safeActionUrl)}" style="display:inline-block;padding:10px 20px;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;border-radius:8px;">
+              ${escapeHtml(metadata.actionLabel || 'Open Link')}
+            </a>
+            <p style="font-size:12px;color:#64748b;margin:12px 0 0 0;word-break:break-all;">
+              If the button does not work, copy and paste this link into your browser:<br />
+              <a href="${escapeHtml(safeActionUrl)}" style="color:#4f46e5;">${escapeHtml(safeActionUrl)}</a>
+            </p>
+          </div>
+        `
+        : '';
 
       const info = await this.transporter.sendMail({
         from: env.EMAIL_FROM || 'noreply@example.com',
@@ -87,6 +114,7 @@ export class EmailChannel extends NotificationChannel {
             <h2 style="color: #1e293b; margin: 0 0 12px 0; font-size: 18px;">${safeSubject}</h2>
             <p style="font-size: 15px; color: #475569; line-height: 1.6; margin: 0;">${safeBody}</p>
             ${deadlineBadge}
+            ${actionButton}
             <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 22px 0 14px 0;" />
             <p style="font-size: 12px; color: #94a3b8; margin: 0;">Automated alert sent by Notification & Reminder System.</p>
           </div>

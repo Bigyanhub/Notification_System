@@ -13,6 +13,10 @@ import {
   Edit2,
   Save,
   KeyRound,
+  Mail,
+  RefreshCw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import api from '../api/client';
 import {
@@ -24,11 +28,11 @@ import {
 import { detectBrowserTimezone, getTimezoneOptions } from '../utils/timezones';
 
 export default function AccountRegistration() {
-  const { user, isAuthenticated, login, register, logout, updateProfile } = useAuth();
+  const { user, isAuthenticated, login, register, resendVerification, logout, updateProfile } = useAuth();
   const defaultTimezone = detectBrowserTimezone();
   const timezoneOptions = getTimezoneOptions(user?.timezone);
 
-  // 'login' | 'register' | 'forgot' | 'reset'
+  // 'login' | 'register' | 'verify-pending' | 'forgot' | 'reset'
   const [mode, setMode] = useState('login');
   const [formData, setFormData] = useState({
     fullName: '',
@@ -42,6 +46,11 @@ export default function AccountRegistration() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [canResend, setCanResend] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [showPassword, setShowPassword] = useState(false);
 
   // Authenticated profile editing & Web Push state
   const [editingProfile, setEditingProfile] = useState(false);
@@ -79,6 +88,14 @@ export default function AccountRegistration() {
     checkPush();
   }, [isAuthenticated]);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
   const handleChange = (e) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
   };
@@ -87,6 +104,7 @@ export default function AccountRegistration() {
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
+    setCanResend(false);
     setSubmitting(true);
 
     try {
@@ -94,8 +112,18 @@ export default function AccountRegistration() {
         await login(formData.email, formData.password);
         setSuccessMsg('Logged in successfully!');
       } else if (mode === 'register') {
-        await register(formData);
-        setSuccessMsg('Account registered successfully!');
+        const data = await register(formData);
+        if (data?.requiresVerification) {
+          setPendingEmail(data.email || formData.email.trim().toLowerCase());
+          setMode('verify-pending');
+          setResendCooldown(60);
+          setSuccessMsg(
+            data.message ||
+              'Account created! Please check your email and click the verification link to activate your account.',
+          );
+        } else {
+          setSuccessMsg('Account registered successfully!');
+        }
       } else if (mode === 'forgot') {
         const res = await api.post('/auth/forgot-password', { email: formData.email });
         const devToken = res.data?.token;
@@ -117,9 +145,38 @@ export default function AccountRegistration() {
         setMode('login');
       }
     } catch (err) {
+      const code = err.data?.error?.code;
+      if (code === 'EMAIL_NOT_VERIFIED' || code === 'EMAIL_UNVERIFIED') {
+        setPendingEmail(formData.email.trim().toLowerCase());
+        setCanResend(true);
+      }
       setError(err.message || 'Authentication failed. Please check credentials.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async (targetEmail) => {
+    const emailToSend = (targetEmail || pendingEmail || formData.email).trim().toLowerCase();
+    if (!emailToSend) return;
+
+    setError(null);
+    setSuccessMsg(null);
+    setResending(true);
+    try {
+      const data = await resendVerification(emailToSend);
+      setPendingEmail(emailToSend);
+      setCanResend(false);
+      setResendCooldown(60);
+      setMode('verify-pending');
+      setSuccessMsg(
+        data?.message ||
+          'If an unverified account exists for this email, a new verification link has been sent.',
+      );
+    } catch (err) {
+      setError(err.message || 'Unable to resend verification email.');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -185,7 +242,15 @@ export default function AccountRegistration() {
               </div>
               <div>
                 <h3 className="font-bold text-slate-800 text-base">{user.full_name}</h3>
-                <p className="text-xs text-slate-500">{user.email}</p>
+                <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap">
+                  <span>{user.email}</span>
+                  {user.email_verified_at && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium text-[11px]">
+                      <CheckCircle className="w-3 h-3" aria-hidden="true" />
+                      Verified
+                    </span>
+                  )}
+                </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -202,7 +267,14 @@ export default function AccountRegistration() {
               </button>
               <button
                 type="button"
-                onClick={logout}
+                onClick={() => {
+                  logout();
+                  setMode('login');
+                  setError(null);
+                  setSuccessMsg(null);
+                  setCanResend(false);
+                  setShowPassword(false);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 transition cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -387,12 +459,14 @@ export default function AccountRegistration() {
         <h2 className="text-xl sm:text-2xl font-bold text-slate-800">
           {mode === 'login' && 'Sign In to Your Account'}
           {mode === 'register' && 'Create a New Account'}
+          {mode === 'verify-pending' && 'Verify Your Email Address'}
           {mode === 'forgot' && 'Forgot Your Password?'}
           {mode === 'reset' && 'Reset Your Password'}
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 mt-1">
           {mode === 'login' && 'Access your personal reminders and client schedules.'}
           {mode === 'register' && 'Register to manage reminders with multi-channel alerts.'}
+          {mode === 'verify-pending' && 'Check your inbox and click the verification link to activate your account.'}
           {mode === 'forgot' && 'Enter your email address to request a reset token.'}
           {mode === 'reset' && 'Paste your reset token and choose a new password.'}
         </p>
@@ -407,6 +481,8 @@ export default function AccountRegistration() {
               onClick={() => {
                 setMode('login');
                 setError(null);
+                setCanResend(false);
+                setShowPassword(false);
               }}
               className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
                 mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
@@ -419,6 +495,8 @@ export default function AccountRegistration() {
               onClick={() => {
                 setMode('register');
                 setError(null);
+                setCanResend(false);
+                setShowPassword(false);
               }}
               className={`flex-1 py-1.5 rounded-md transition cursor-pointer ${
                 mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
@@ -430,190 +508,307 @@ export default function AccountRegistration() {
         )}
 
         {error && (
-          <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
+          <div
+            role="alert"
+            className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs space-y-2"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+            {canResend && (
+              <button
+                type="button"
+                disabled={resending}
+                onClick={() => handleResendVerification(pendingEmail)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 hover:underline cursor-pointer disabled:opacity-50"
+              >
+                {resending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                Resend verification link
+              </button>
+            )}
           </div>
         )}
 
         {successMsg && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg text-xs flex items-start gap-2 break-all">
-            <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg text-xs flex items-start gap-2 break-words"
+          >
+            <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{successMsg}</span>
           </div>
         )}
 
-        <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-xs sm:text-sm">
-          {mode === 'register' && (
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">Full Name</label>
-              <input
-                type="text"
-                name="fullName"
-                value={formData.fullName}
-                onChange={handleChange}
-                placeholder="e.g. Bigyan Dev"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-              />
+        {mode === 'verify-pending' ? (
+          <div className="space-y-4 text-center py-2">
+            <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+              <Mail className="w-6 h-6" aria-hidden="true" />
             </div>
-          )}
-
-          {(mode === 'login' || mode === 'register' || mode === 'forgot') && (
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">Email Address</label>
-              <input
-                type="email"
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                placeholder="you@example.com"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-              />
+            <div className="space-y-1.5">
+              <p className="text-xs sm:text-sm text-slate-600">
+                We sent a verification link to{' '}
+                <span className="font-semibold text-slate-800 break-all">
+                  {pendingEmail || formData.email}
+                </span>
+                .
+              </p>
+              <p className="text-xs text-slate-500">
+                Click the link in that email within 24 hours to activate your account. Check your spam folder if you don&apos;t see it.
+              </p>
             </div>
-          )}
 
-          {(mode === 'login' || mode === 'register') && (
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block font-medium text-slate-700">Password</label>
-                {mode === 'login' && (
+            <button
+              type="button"
+              disabled={resending || resendCooldown > 0}
+              onClick={() => handleResendVerification(pendingEmail)}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-medium rounded-lg transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+            >
+              {resending ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              )}
+              {resendCooldown > 0
+                ? `Resend Verification Email (${resendCooldown}s)`
+                : 'Resend Verification Email'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError(null);
+                setSuccessMsg(null);
+                setCanResend(false);
+              }}
+              className="text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              ← Back to Sign In
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleAuthSubmit} className="space-y-3.5 text-xs sm:text-sm">
+            {mode === 'register' && (
+              <div>
+                <label htmlFor="auth-fullname" className="block font-medium text-slate-700 mb-1">
+                  Full Name
+                </label>
+                <input
+                  id="auth-fullname"
+                  type="text"
+                  name="fullName"
+                  autoComplete="name"
+                  value={formData.fullName}
+                  onChange={handleChange}
+                  placeholder="e.g. Bigyan Dev"
+                  required
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                />
+              </div>
+            )}
+
+            {(mode === 'login' || mode === 'register' || mode === 'forgot') && (
+              <div>
+                <label htmlFor="auth-email" className="block font-medium text-slate-700 mb-1">
+                  Email Address
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  name="email"
+                  autoComplete="username"
+                  spellCheck={false}
+                  value={formData.email}
+                  onChange={handleChange}
+                  placeholder="you@example.com"
+                  required
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                />
+              </div>
+            )}
+
+            {(mode === 'login' || mode === 'register') && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="auth-password" className="block font-medium text-slate-700">
+                    Password
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot');
+                        setError(null);
+                        setSuccessMsg(null);
+                        setCanResend(false);
+                      }}
+                      className="text-xs text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    minLength={mode === 'register' ? 8 : undefined}
+                    value={formData.password}
+                    onChange={handleChange}
+                    placeholder="••••••••"
+                    required
+                    className="w-full pl-3 pr-10 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setMode('forgot');
-                      setError(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-xs text-indigo-600 hover:underline cursor-pointer"
+                    aria-pressed={showPassword}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
-                    Forgot password?
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'register' && (
+              <>
+                <div>
+                  <label htmlFor="auth-phone" className="block font-medium text-slate-700 mb-1">
+                    Phone Number (Optional)
+                  </label>
+                  <input
+                    id="auth-phone"
+                    type="tel"
+                    name="phone"
+                    autoComplete="tel"
+                    value={formData.phone}
+                    onChange={handleChange}
+                    placeholder="e.g. 9800000000"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-timezone" className="block font-medium text-slate-700 mb-1">
+                    Timezone
+                  </label>
+                  <select
+                    id="auth-timezone"
+                    name="timezone"
+                    value={formData.timezone}
+                    onChange={handleChange}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                  >
+                    {timezoneOptions.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            {mode === 'reset' && (
+              <>
+                <div>
+                  <label htmlFor="auth-reset-token" className="block font-medium text-slate-700 mb-1">
+                    Reset Token
+                  </label>
+                  <input
+                    id="auth-reset-token"
+                    type="text"
+                    name="resetToken"
+                    value={formData.resetToken}
+                    onChange={handleChange}
+                    placeholder="Paste reset token"
+                    required
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-new-password" className="block font-medium text-slate-700 mb-1">
+                    New Password (min 8 chars)
+                  </label>
+                  <input
+                    id="auth-new-password"
+                    type="password"
+                    name="newPassword"
+                    autoComplete="new-password"
+                    value={formData.newPassword}
+                    onChange={handleChange}
+                    placeholder="••••••••"
+                    minLength={8}
+                    required
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 bg-white"
+                  />
+                </div>
+              </>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 mt-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg transition cursor-pointer shadow-xs disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : mode === 'login' ? (
+                <>
+                  <LogIn className="w-4 h-4" aria-hidden="true" />
+                  Sign In
+                </>
+              ) : mode === 'register' ? (
+                <>
+                  <UserPlus className="w-4 h-4" aria-hidden="true" />
+                  Create Account
+                </>
+              ) : (
+                <>
+                  <KeyRound className="w-4 h-4" aria-hidden="true" />
+                  {mode === 'forgot' ? 'Request Reset Token' : 'Reset Password'}
+                </>
+              )}
+            </button>
+
+            {(mode === 'forgot' || mode === 'reset') && (
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError(null);
+                  }}
+                  className="text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  ← Back to Sign In
+                </button>
+                {mode === 'forgot' && (
+                  <button
+                    type="button"
+                    onClick={() => setMode('reset')}
+                    className="text-indigo-600 hover:underline cursor-pointer"
+                  >
+                    Have a token? Reset now
                   </button>
                 )}
               </div>
-              <input
-                type="password"
-                name="password"
-                value={formData.password}
-                onChange={handleChange}
-                placeholder="••••••••"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-              />
-            </div>
-          )}
-
-          {mode === 'register' && (
-            <>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Phone Number (Optional)</label>
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  placeholder="e.g. 9800000000"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Timezone</label>
-                <select
-                  name="timezone"
-                  value={formData.timezone}
-                  onChange={handleChange}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                >
-                  {timezoneOptions.map((tz) => (
-                    <option key={tz} value={tz}>
-                      {tz}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </>
-          )}
-
-          {mode === 'reset' && (
-            <>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Reset Token</label>
-                <input
-                  type="text"
-                  name="resetToken"
-                  value={formData.resetToken}
-                  onChange={handleChange}
-                  placeholder="Paste reset token"
-                  required
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white font-mono text-xs"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">New Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  name="newPassword"
-                  value={formData.newPassword}
-                  onChange={handleChange}
-                  placeholder="••••••••"
-                  minLength={8}
-                  required
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                />
-              </div>
-            </>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 mt-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg transition cursor-pointer shadow-xs disabled:opacity-50 flex items-center justify-center gap-2"
-          >
-            {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : mode === 'login' ? (
-              <>
-                <LogIn className="w-4 h-4" />
-                Sign In
-              </>
-            ) : mode === 'register' ? (
-              <>
-                <UserPlus className="w-4 h-4" />
-                Create Account
-              </>
-            ) : (
-              <>
-                <KeyRound className="w-4 h-4" />
-                {mode === 'forgot' ? 'Request Reset Token' : 'Reset Password'}
-              </>
             )}
-          </button>
-
-          {(mode === 'forgot' || mode === 'reset') && (
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError(null);
-                }}
-                className="text-slate-600 hover:text-slate-900 cursor-pointer"
-              >
-                ← Back to Sign In
-              </button>
-              {mode === 'forgot' && (
-                <button
-                  type="button"
-                  onClick={() => setMode('reset')}
-                  className="text-indigo-600 hover:underline cursor-pointer"
-                >
-                  Have a token? Reset now
-                </button>
-              )}
-            </div>
-          )}
-        </form>
+          </form>
+        )}
       </div>
     </div>
   );

@@ -17,8 +17,8 @@ describe('Admin Backoffice & Channel Diagnostics Tests', () => {
   beforeAll(async () => {
     const hash = await bcrypt.hash('AdminPass123!', 10);
     const [adminRes] = await pool.execute(
-      `INSERT INTO users (full_name, email, password_hash, role, status)
-       VALUES (?, ?, ?, 'superadmin', 'active')`,
+      `INSERT INTO users (full_name, email, password_hash, role, status, email_verified_at)
+       VALUES (?, ?, ?, 'superadmin', 'active', NOW())`,
       [`Admin ${ts}`, adminEmail, hash],
     );
     adminId = adminRes.insertId;
@@ -34,8 +34,11 @@ describe('Admin Backoffice & Channel Diagnostics Tests', () => {
       email: userEmail,
       password: 'UserPass123!',
     });
-    userToken = regUser.body.data.token;
-    userId = regUser.body.data.user.id;
+    const verifyUser = await request(app).post('/api/auth/verify-email').send({
+      token: regUser.body.data.verificationToken,
+    });
+    userToken = verifyUser.body.data.token;
+    userId = verifyUser.body.data.user.id;
   });
 
   afterAll(async () => {

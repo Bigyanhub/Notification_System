@@ -28,12 +28,18 @@ describe('Clients & Categories Multi-Tenant Integration Tests', () => {
 
   beforeAll(async () => {
     const resA = await request(app).post('/api/auth/register').send(ownerA);
-    tokenA = resA.body.data.token;
-    ownerAId = resA.body.data.user.id;
+    const verA = await request(app)
+      .post('/api/auth/verify-email')
+      .send({ token: resA.body.data.verificationToken });
+    tokenA = verA.body.data.token;
+    ownerAId = verA.body.data.user.id;
 
     const resB = await request(app).post('/api/auth/register').send(ownerB);
-    tokenB = resB.body.data.token;
-    ownerBId = resB.body.data.user.id;
+    const verB = await request(app)
+      .post('/api/auth/verify-email')
+      .send({ token: resB.body.data.verificationToken });
+    tokenB = verB.body.data.token;
+    ownerBId = verB.body.data.user.id;
   });
 
   afterAll(async () => {
